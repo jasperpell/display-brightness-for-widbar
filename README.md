@@ -1,4 +1,4 @@
-# Monitor Brightness
+# Display Brightness
 
 A WidBar widget for reading and adjusting brightness on connected displays.
 
@@ -34,6 +34,6 @@ MakeAppx.exe unpack /p $msix /d $layout /o
 Add-AppxPackage -Register "$layout\AppxManifest.xml" -ForceApplicationShutdown
 ```
 
-After registering for the first time, open WidBar's **Layout** page and drag **Monitor brightness** onto the taskbar. On subsequent updates, `scripts/deploy.ps1` restarts WidBar automatically (`-RestartOnly` restarts without rebuilding).
+After registering for the first time, open WidBar's **Layout** page and drag **Display Brightness** onto the taskbar. On subsequent updates, `scripts/deploy.ps1` restarts WidBar automatically (`-RestartOnly` restarts without rebuilding).
 
 The widget requires Windows 10 version 1809 or later. Brightness APIs vary by monitor and connection; unsupported displays stay visible in the flyout.

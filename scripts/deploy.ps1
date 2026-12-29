@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Builds, unpacks, registers, and restarts the Monitor Brightness WidBar widget.
+    Builds, unpacks, registers, and restarts the Display Brightness WidBar widget.
 .DESCRIPTION
     Stops WidBar before updating the AppX layout so files aren't locked and WidBar's
     crash protection doesn't disable the plugin during deployment. Relaunches WidBar

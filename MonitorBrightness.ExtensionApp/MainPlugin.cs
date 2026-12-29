@@ -27,9 +27,11 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
     private Grid? _previewRoot;
     private StackPanel? _previewItemsPanel;
     private readonly Dictionary<string, TextBlock> _previewValueTexts = new(StringComparer.OrdinalIgnoreCase);
+    private TextBlock? _linkedPreviewValueText;
     private string _previewStructureKey = string.Empty;
     private StackPanel? _monitorList;
     private TextBlock? _connectedCountText;
+    private ToggleButton? _linkButton;
     private TextBlock? _statusText;
     private StackPanel? _sharedPanel;
     private Slider? _sharedSlider;
@@ -48,7 +50,7 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
     private int _changeGeneration;
 
     public override string Id => "com.codex.monitorbrightness";
-    public override string Name => "Monitor brightness";
+    public override string Name => "Display Brightness";
     public override int PreviewLogicalWidth => ComputePreviewWidth();
     public override int FlyoutWidth => 390;
     public override int FlyoutHeight => 210;
@@ -128,9 +130,28 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
         var delta = e.GetCurrentPoint(_previewRoot).Properties.MouseWheelDelta;
         if (delta == 0) return;
 
-        var point = e.GetCurrentPoint(_previewRoot).Position;
         var supported = _monitors.Where(m => m.Supported).ToArray();
         if (supported.Length == 0 || _previewItemsPanel is null) return;
+
+        var steps = Math.Max(1, Math.Abs(delta) / 120);
+        var change = Math.Sign(delta) * steps * 5;
+
+        if (_settings.LinkMonitors)
+        {
+            var current = GetLinkedDisplayPercent(supported);
+            var requested = (byte)Math.Clamp(current + change, 0, 100);
+            foreach (var monitor in supported)
+                monitor.Percent = requested;
+            UpdateMonitorRowsInPlace();
+            UpdateSharedPanel();
+
+            UpdatePreview();
+            QueueBrightnessWrites(supported.Select(m => m.Id), requested);
+            e.Handled = true;
+            return;
+        }
+
+        var point = e.GetCurrentPoint(_previewRoot).Position;
         MonitorState? target = null;
         foreach (var monitor in supported)
         {
@@ -143,15 +164,13 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
         }
         if (target is null) return;
 
-        var steps = Math.Max(1, Math.Abs(delta) / 120);
-        var change = Math.Sign(delta) * steps * 5;
-        var requested = (byte)Math.Clamp(target.Percent + change, 0, 100);
-        target.Percent = requested;
+        var requestedSingle = (byte)Math.Clamp(target.Percent + change, 0, 100);
+        target.Percent = requestedSingle;
         UpdateMonitorRowsInPlace();
         UpdateSharedPanel();
 
         UpdatePreview();
-        QueueBrightnessWrites([target.Id], requested);
+        QueueBrightnessWrites([target.Id], requestedSingle);
         e.Handled = true;
     }
 
@@ -187,7 +206,7 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
             SmallChange = 1,
             LargeChange = 5,
         };
-        AutomationProperties.SetName(_sharedSlider, "Shared brightness for all monitors");
+        AutomationProperties.SetName(_sharedSlider, "Shared brightness for all displays");
         _sharedSlider.ValueChanged += OnSharedSliderChanged;
 
         var sharedHeading = new Grid();
@@ -195,7 +214,7 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
         sharedHeading.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         sharedHeading.Children.Add(new TextBlock
         {
-            Text = "All monitors",
+            Text = "All displays",
             FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
             VerticalAlignment = VerticalAlignment.Center,
         });
@@ -209,7 +228,11 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
             Children = { sharedHeading, CreateSliderRow(_sharedSlider), _sharedHintText },
         };
 
-        var body = new StackPanel { Spacing = 10 };
+        var body = new StackPanel
+        {
+            Spacing = 10,
+            Margin = new Thickness(20, 0, 20, 0),
+        };
         body.Children.Add(_sharedPanel);
         body.Children.Add(_monitorList);
         body.Children.Add(_statusText);
@@ -229,10 +252,12 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
             Foreground = TryGetBrush("TextFillColorSecondaryBrush"),
         };
 
+        _linkButton = CreateLinkButton();
+
         var header = new StackPanel
         {
             Spacing = 2,
-            Margin = new Thickness(0, 0, 36, 12),
+            Margin = new Thickness(20, 0, 76, 12),
             Children =
             {
                 new TextBlock
@@ -246,14 +271,18 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
             },
         };
 
-        var root = new Grid
+        var content = new Grid
         {
-            Padding = new Thickness(20, 14, 20, 14),
+            Padding = new Thickness(0, 14, 0, 14),
         };
-        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
-        root.Children.Add(header);
-        root.Children.Add(scroll);
+        content.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        content.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        content.Children.Add(header);
+        content.Children.Add(scroll);
+
+        var root = new Grid();
+        root.Children.Add(content);
+        root.Children.Add(_linkButton);
 
         SyncMonitorUi(forceRebuild: true);
         return root;
@@ -282,6 +311,7 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
         {
             initial.LinkMonitors = toggle.IsOn;
             context.SaveSettings(initial.ToJson());
+            context.RequestPreviewRefresh();
         };
         return new StackPanel { Spacing = 10, Children = { toggle, hint } };
     }
@@ -414,8 +444,58 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
         }
         if (_connectedCountText is not null)
             _connectedCountText.Text = FormatConnectedCount();
+        UpdateLinkButtonState();
         UpdateSharedPanel();
         UpdateStatus();
+    }
+
+    private ToggleButton CreateLinkButton()
+    {
+        var icon = new FontIcon
+        {
+            Glyph = "\uE71B",
+            FontFamily = new FontFamily("Segoe Fluent Icons"),
+            FontSize = 13,
+        };
+        AutomationProperties.SetAccessibilityView(icon, Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw);
+
+        // Match WidBar SDK's FlyoutHostWindow settings button geometry and default Fluent styling.
+        var button = new ToggleButton
+        {
+            Padding = new Thickness(6),
+            CornerRadius = new CornerRadius(6),
+            BorderThickness = new Thickness(0),
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Top,
+            Margin = new Thickness(0, 10, 43, 0),
+            AllowFocusOnInteraction = false,
+            Content = icon,
+        };
+
+        button.Click += (_, _) =>
+        {
+            if (_updatingControls || _disposed) return;
+            ApplyLinkMode(button.IsChecked == true, persistLocal: true);
+        };
+
+        return button;
+    }
+
+    private void UpdateLinkButtonState()
+    {
+        if (_linkButton is null) return;
+        _updatingControls = true;
+        try
+        {
+            _linkButton.IsChecked = _settings.LinkMonitors;
+            var label = _settings.LinkMonitors ? "Unlink monitors" : "Link monitors";
+            ToolTipService.SetToolTip(_linkButton, label);
+            AutomationProperties.SetName(_linkButton, label);
+        }
+        finally
+        {
+            _updatingControls = false;
+        }
     }
 
     private void RebuildMonitorRows()
@@ -532,9 +612,7 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
 
         _sharedPanel.Visibility = Visibility.Visible;
         var allSame = supported.All(m => m.Percent == supported[0].Percent);
-        var displayPercent = allSame
-            ? supported[0].Percent
-            : (byte)Math.Clamp((int)Math.Round(supported.Average(m => m.Percent)), 0, 100);
+        var displayPercent = GetLinkedDisplayPercent(supported);
 
         _updatingControls = true;
         try
@@ -542,7 +620,7 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
             if (Math.Abs(_sharedSlider.Value - displayPercent) >= 0.5)
                 _sharedSlider.Value = displayPercent;
             _sharedValueText.Text = allSame ? $"{displayPercent}%" : "Mixed";
-            _sharedHintText.Text = "Current levels are unchanged. Move the slider to sync all monitors.";
+            _sharedHintText.Text = "Current levels are unchanged. Move the slider to sync all displays.";
             _sharedHintText.Visibility = allSame ? Visibility.Collapsed : Visibility.Visible;
         }
         finally
@@ -683,11 +761,26 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
 
     private int ComputePreviewWidth()
     {
-        var supportedCount = _monitors.Count(m => m.Supported);
-        if (supportedCount <= 0) return _monitors.Count == 0 ? 124 : 156;
+        var supported = _monitors.Where(m => m.Supported).ToArray();
+        if (supported.Length <= 0) return _monitors.Count == 0 ? 124 : 156;
+        if (_settings.LinkMonitors)
+        {
+            var allSame = supported.All(m => m.Percent == supported[0].Percent);
+            return allSame ? 82 : 96;
+        }
         // Keep the runtime width within the 260px width declared in the project metadata.
-        return Math.Clamp(20 + supportedCount * 62 + (supportedCount - 1) * 14, 82, 260);
+        return Math.Clamp(20 + supported.Length * 62 + (supported.Length - 1) * 14, 82, 260);
     }
+
+    private static byte GetLinkedDisplayPercent(MonitorState[] supported) =>
+        supported.All(m => m.Percent == supported[0].Percent)
+            ? supported[0].Percent
+            : (byte)Math.Clamp((int)Math.Round(supported.Average(m => m.Percent)), 0, 100);
+
+    private static string FormatLinkedStatus(MonitorState[] supported) =>
+        supported.All(m => m.Percent == supported[0].Percent)
+            ? $"{supported[0].Percent}%"
+            : "Mixed";
 
     private UIElement CreateSliderRow(Slider slider)
     {
@@ -755,12 +848,15 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
         var supported = _monitors.Where(m => m.Supported).ToArray();
         var nextKey = supported.Length == 0
             ? $"empty:{_monitors.Count == 0}"
-            : string.Join("|", supported.Select(m => m.Id));
+            : _settings.LinkMonitors
+                ? "linked"
+                : string.Join("|", supported.Select(m => m.Id));
 
         if (!string.Equals(_previewStructureKey, nextKey, StringComparison.Ordinal))
         {
             _previewStructureKey = nextKey;
             _previewValueTexts.Clear();
+            _linkedPreviewValueText = null;
             _previewItemsPanel.Children.Clear();
 
             if (supported.Length == 0)
@@ -770,12 +866,27 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
                 return;
             }
 
+            if (_settings.LinkMonitors)
+            {
+                var item = CreatePreviewItem("\uE706", FormatLinkedStatus(supported), out var valueText);
+                _linkedPreviewValueText = valueText;
+                _previewItemsPanel.Children.Add(item);
+                return;
+            }
+
             foreach (var monitor in supported)
             {
                 var item = CreatePreviewItem("\uE706", $"{monitor.Percent}%", out var valueText);
                 _previewValueTexts[monitor.Id] = valueText;
                 _previewItemsPanel.Children.Add(item);
             }
+            return;
+        }
+
+        if (_settings.LinkMonitors)
+        {
+            if (_linkedPreviewValueText is not null)
+                _linkedPreviewValueText.Text = FormatLinkedStatus(supported);
             return;
         }
 
@@ -804,7 +915,7 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
         if (_previewRoot is null) return;
         if (_monitors.Count == 0)
         {
-            ToolTipService.SetToolTip(_previewRoot, "Monitor brightness");
+            ToolTipService.SetToolTip(_previewRoot, "Display Brightness");
             return;
         }
         var lines = _monitors.Select(m => $"{m.Name}: {FormatMonitorValue(m)}");
