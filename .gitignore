@@ -1,0 +1,28 @@
+# Build outputs
+bin/
+obj/
+AppPackages/
+BundleArtifacts/
+
+# Visual Studio / IDE
+.vs/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+*.cache
+
+# MSIX / signing / logs
+*.appx
+*.msix
+*.msixbundle
+*.appxbundle
+*.appxupload
+*.cer
+*.pfx
+*.log
+_pkginfo.txt
+
+# OS
+Thumbs.db
+Desktop.ini

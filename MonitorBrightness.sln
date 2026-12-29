@@ -1,0 +1,41 @@
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 17
+VisualStudioVersion = 17.0.31903.59
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "MonitorBrightness.ExtensionApp", "MonitorBrightness.ExtensionApp\MonitorBrightness.ExtensionApp.csproj", "{422F90D1-BAC9-44C7-B9F7-36D473437DAF}"
+EndProject
+Project("{C7167F0D-BC9F-4E6E-AFE1-012C56B48DB5}") = "MonitorBrightness (Package)", "MonitorBrightness (Package)\MonitorBrightness (Package).wapproj", "{D0A35B95-2839-4C82-B8D4-68E69A76B721}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|ARM64 = Debug|ARM64
+		Debug|x64 = Debug|x64
+		Release|ARM64 = Release|ARM64
+		Release|x64 = Release|x64
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{422F90D1-BAC9-44C7-B9F7-36D473437DAF}.Debug|ARM64.ActiveCfg = Debug|ARM64
+		{422F90D1-BAC9-44C7-B9F7-36D473437DAF}.Debug|ARM64.Build.0 = Debug|ARM64
+		{422F90D1-BAC9-44C7-B9F7-36D473437DAF}.Debug|x64.ActiveCfg = Debug|x64
+		{422F90D1-BAC9-44C7-B9F7-36D473437DAF}.Debug|x64.Build.0 = Debug|x64
+		{422F90D1-BAC9-44C7-B9F7-36D473437DAF}.Release|ARM64.ActiveCfg = Release|ARM64
+		{422F90D1-BAC9-44C7-B9F7-36D473437DAF}.Release|ARM64.Build.0 = Release|ARM64
+		{422F90D1-BAC9-44C7-B9F7-36D473437DAF}.Release|x64.ActiveCfg = Release|x64
+		{422F90D1-BAC9-44C7-B9F7-36D473437DAF}.Release|x64.Build.0 = Release|x64
+		{D0A35B95-2839-4C82-B8D4-68E69A76B721}.Debug|ARM64.ActiveCfg = Debug|ARM64
+		{D0A35B95-2839-4C82-B8D4-68E69A76B721}.Debug|ARM64.Build.0 = Debug|ARM64
+		{D0A35B95-2839-4C82-B8D4-68E69A76B721}.Debug|ARM64.Deploy.0 = Debug|ARM64
+		{D0A35B95-2839-4C82-B8D4-68E69A76B721}.Debug|x64.ActiveCfg = Debug|x64
+		{D0A35B95-2839-4C82-B8D4-68E69A76B721}.Debug|x64.Build.0 = Debug|x64
+		{D0A35B95-2839-4C82-B8D4-68E69A76B721}.Debug|x64.Deploy.0 = Debug|x64
+		{D0A35B95-2839-4C82-B8D4-68E69A76B721}.Release|ARM64.ActiveCfg = Release|ARM64
+		{D0A35B95-2839-4C82-B8D4-68E69A76B721}.Release|ARM64.Build.0 = Release|ARM64
+		{D0A35B95-2839-4C82-B8D4-68E69A76B721}.Release|ARM64.Deploy.0 = Release|ARM64
+		{D0A35B95-2839-4C82-B8D4-68E69A76B721}.Release|x64.ActiveCfg = Release|x64
+		{D0A35B95-2839-4C82-B8D4-68E69A76B721}.Release|x64.Build.0 = Release|x64
+		{D0A35B95-2839-4C82-B8D4-68E69A76B721}.Release|x64.Deploy.0 = Release|x64
+	EndGlobalSection
+	GlobalSection(SolutionProperties) = preSolution
+		HideSolutionNode = FALSE
+	EndGlobalSection
+EndGlobal
