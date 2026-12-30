@@ -8,7 +8,9 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
+using Microsoft.UI.Xaml.Documents;
 using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Markup;
 using Microsoft.UI.Xaml.Media;
 using WidBar.SDK;
 
@@ -44,6 +46,7 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
     private bool _disposed;
     private bool _writerRunning;
     private bool _hasReadOnce;
+    private bool _suppressInitialFocus;
     private int _lastPreviewWidth;
     private string _rowStructureKey = string.Empty;
     private DateTimeOffset _lastUserChangeUtc = DateTimeOffset.MinValue;
@@ -53,7 +56,7 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
     public override string Name => "Display Brightness";
     public override int PreviewLogicalWidth => ComputePreviewWidth();
     public override int FlyoutWidth => 390;
-    public override int FlyoutHeight => 210;
+    public override int FlyoutHeight => 190;
 
     private sealed class Settings
     {
@@ -128,13 +131,11 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
         if (_disposed) return;
 
         var delta = e.GetCurrentPoint(_previewRoot).Properties.MouseWheelDelta;
-        if (delta == 0) return;
+        var change = GetWheelBrightnessChange(delta);
+        if (change == 0) return;
 
         var supported = _monitors.Where(m => m.Supported).ToArray();
         if (supported.Length == 0 || _previewItemsPanel is null) return;
-
-        var steps = Math.Max(1, Math.Abs(delta) / 120);
-        var change = Math.Sign(delta) * steps * 5;
 
         if (_settings.LinkMonitors)
         {
@@ -176,28 +177,21 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
 
     public override UIElement? CreateFlyoutContent()
     {
-        _monitorList = new StackPanel { Spacing = 10 };
-        _statusText = new TextBlock
-        {
-            FontSize = 12,
-            TextWrapping = TextWrapping.Wrap,
-            Foreground = TryGetBrush("TextFillColorSecondaryBrush"),
-            Visibility = Visibility.Collapsed,
-        };
+        _monitorList = new StackPanel { Spacing = 8 };
+        _statusText = CreateThemedTextBlock("CaptionTextBlockStyle", "TextFillColorSecondaryBrush");
+        _statusText.TextWrapping = TextWrapping.Wrap;
+        _statusText.Visibility = Visibility.Collapsed;
 
-        _sharedValueText = new TextBlock
-        {
-            FontSize = 13,
-            VerticalAlignment = VerticalAlignment.Center,
-            Foreground = TryGetBrush("TextFillColorSecondaryBrush"),
-        };
-        _sharedHintText = new TextBlock
-        {
-            FontSize = 12,
-            TextWrapping = TextWrapping.Wrap,
-            Foreground = TryGetBrush("TextFillColorSecondaryBrush"),
-            Visibility = Visibility.Collapsed,
-        };
+        _sharedValueText = CreateThemedTextBlock("CaptionTextBlockStyle", "TextFillColorSecondaryBrush");
+        _sharedValueText.TextWrapping = TextWrapping.NoWrap;
+        _sharedValueText.VerticalAlignment = VerticalAlignment.Center;
+        _sharedValueText.Margin = new Thickness(8, 0, 0, 0);
+        Typography.SetNumeralAlignment(_sharedValueText, FontNumeralAlignment.Tabular);
+
+        _sharedHintText = CreateThemedTextBlock("CaptionTextBlockStyle", "TextFillColorSecondaryBrush");
+        _sharedHintText.TextWrapping = TextWrapping.Wrap;
+        _sharedHintText.Visibility = Visibility.Collapsed;
+
         _sharedSlider = new Slider
         {
             Minimum = 0,
@@ -209,29 +203,29 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
         AutomationProperties.SetName(_sharedSlider, "Shared brightness for all displays");
         _sharedSlider.ValueChanged += OnSharedSliderChanged;
 
+        var sharedLabel = CreateThemedTextBlock("BodyStrongTextBlockStyle");
+        sharedLabel.Text = "All displays";
+        sharedLabel.TextWrapping = TextWrapping.NoWrap;
+        sharedLabel.VerticalAlignment = VerticalAlignment.Center;
+
         var sharedHeading = new Grid();
         sharedHeading.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         sharedHeading.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        sharedHeading.Children.Add(new TextBlock
-        {
-            Text = "All displays",
-            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
-            VerticalAlignment = VerticalAlignment.Center,
-        });
+        sharedHeading.Children.Add(sharedLabel);
         Grid.SetColumn(_sharedValueText, 1);
         sharedHeading.Children.Add(_sharedValueText);
 
         _sharedPanel = new StackPanel
         {
-            Spacing = 4,
+            Spacing = 0,
             Visibility = Visibility.Collapsed,
             Children = { sharedHeading, CreateSliderRow(_sharedSlider), _sharedHintText },
         };
 
         var body = new StackPanel
         {
-            Spacing = 10,
-            Margin = new Thickness(20, 0, 20, 0),
+            Spacing = 8,
+            Margin = new Thickness(20, 0, 20, 4),
         };
         body.Children.Add(_sharedPanel);
         body.Children.Add(_monitorList);
@@ -245,44 +239,39 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
         };
         Grid.SetRow(scroll, 1);
 
-        _connectedCountText = new TextBlock
-        {
-            Text = FormatConnectedCount(),
-            FontSize = 12,
-            Foreground = TryGetBrush("TextFillColorSecondaryBrush"),
-        };
+        _connectedCountText = CreateThemedTextBlock("CaptionTextBlockStyle", "TextFillColorSecondaryBrush");
+        _connectedCountText.Text = FormatConnectedCount();
+        _connectedCountText.TextWrapping = TextWrapping.NoWrap;
+
+        var title = CreateThemedTextBlock("SubtitleTextBlockStyle");
+        title.Text = Name;
+        title.TextWrapping = TextWrapping.NoWrap;
+        title.TextTrimming = TextTrimming.CharacterEllipsis;
 
         _linkButton = CreateLinkButton();
 
         var header = new StackPanel
         {
-            Spacing = 2,
-            Margin = new Thickness(20, 0, 76, 12),
-            Children =
-            {
-                new TextBlock
-                {
-                    Text = Name,
-                    FontSize = 20,
-                    FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
-                    TextTrimming = TextTrimming.CharacterEllipsis,
-                },
-                _connectedCountText,
-            },
+            Spacing = 0,
+            Margin = new Thickness(20, 12, 76, 12),
+            Children = { title, _connectedCountText },
         };
 
-        var content = new Grid
-        {
-            Padding = new Thickness(0, 14, 0, 14),
-        };
-        content.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        content.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
-        content.Children.Add(header);
-        content.Children.Add(scroll);
+        // Keep the link button in the header container ahead of scroll so Tab and reading order match visual layout.
+        var headerRow = new Grid();
+        headerRow.Children.Add(header);
+        headerRow.Children.Add(_linkButton);
 
         var root = new Grid();
-        root.Children.Add(content);
-        root.Children.Add(_linkButton);
+        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        root.Children.Add(headerRow);
+        root.Children.Add(scroll);
+
+        _suppressInitialFocus = true;
+        root.GettingFocus += OnFlyoutGettingFocus;
+        root.KeyDown += (_, _) => _suppressInitialFocus = false;
+        root.PointerPressed += (_, _) => _suppressInitialFocus = false;
 
         SyncMonitorUi(forceRebuild: true);
         return root;
@@ -295,25 +284,21 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
             : new Settings { LinkMonitors = _settings.LinkMonitors };
         var toggle = new ToggleSwitch
         {
-            Header = "Link monitors",
+            Header = "Link displays",
             OnContent = "On",
             OffContent = "Off",
             IsOn = initial.LinkMonitors,
         };
-        var hint = new TextBlock
-        {
-            Text = "When turned on, current brightness levels stay unchanged until you move the shared slider.",
-            FontSize = 12,
-            TextWrapping = TextWrapping.Wrap,
-            Foreground = TryGetBrush("TextFillColorSecondaryBrush"),
-        };
+        var hint = CreateThemedTextBlock("CaptionTextBlockStyle", "TextFillColorSecondaryBrush");
+        hint.Text = "When turned on, current brightness levels stay unchanged until you move the shared slider.";
+        hint.TextWrapping = TextWrapping.Wrap;
         toggle.Toggled += (_, _) =>
         {
             initial.LinkMonitors = toggle.IsOn;
             context.SaveSettings(initial.ToJson());
             context.RequestPreviewRefresh();
         };
-        return new StackPanel { Spacing = 10, Children = { toggle, hint } };
+        return new StackPanel { Spacing = 8, Children = { toggle, hint } };
     }
 
     public override void OnSettingsDraftChanged(string settingsJson)
@@ -330,7 +315,19 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
             _ = RefreshAsync();
     }
 
-    public void OnFlyoutHidden() { }
+    public void OnFlyoutHidden()
+    {
+        _suppressInitialFocus = true;
+    }
+
+    private void OnFlyoutGettingFocus(UIElement sender, GettingFocusEventArgs args)
+    {
+        if (_suppressInitialFocus && args.InputDevice == FocusInputDeviceKind.None)
+        {
+            args.Cancel = true;
+            _suppressInitialFocus = false;
+        }
+    }
 
     public override ValueTask DisposeAsync()
     {
@@ -413,7 +410,7 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
             Trace.WriteLine($"[MonitorBrightness] Refresh failed: {ex.Message}");
             if (_statusText is not null)
             {
-                _statusText.Text = $"Could not read monitor brightness: {ex.Message}";
+                _statusText.Text = $"Could not read display brightness: {ex.Message}";
                 _statusText.Visibility = Visibility.Visible;
             }
         }
@@ -451,12 +448,7 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
 
     private ToggleButton CreateLinkButton()
     {
-        var icon = new FontIcon
-        {
-            Glyph = "\uE71B",
-            FontFamily = new FontFamily("Segoe Fluent Icons"),
-            FontSize = 13,
-        };
+        var icon = CreateSymbolIcon("\uE71B", 13);
         AutomationProperties.SetAccessibilityView(icon, Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw);
 
         // Match WidBar SDK's FlyoutHostWindow settings button geometry and default Fluent styling.
@@ -471,6 +463,10 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
             AllowFocusOnInteraction = false,
             Content = icon,
         };
+        // Keep a static label; ToggleButton already announces its checked state via UIA TogglePattern.
+        const string label = "Link displays";
+        ToolTipService.SetToolTip(button, label);
+        AutomationProperties.SetName(button, label);
 
         button.Click += (_, _) =>
         {
@@ -488,9 +484,6 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
         try
         {
             _linkButton.IsChecked = _settings.LinkMonitors;
-            var label = _settings.LinkMonitors ? "Unlink monitors" : "Link monitors";
-            ToolTipService.SetToolTip(_linkButton, label);
-            AutomationProperties.SetName(_linkButton, label);
         }
         finally
         {
@@ -509,44 +502,51 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
 
             if (_monitors.Count == 0)
             {
-                _monitorList.Children.Add(new TextBlock
-                {
-                    Text = _hasReadOnce ? "No displays detected." : "Looking for displays…",
-                    Foreground = TryGetBrush("TextFillColorSecondaryBrush"),
-                });
+                _monitorList.Visibility = Visibility.Visible;
+                var empty = CreateThemedTextBlock("BodyTextBlockStyle", "TextFillColorSecondaryBrush");
+                empty.Text = _hasReadOnce ? "No displays detected." : "Looking for displays…";
+                _monitorList.Children.Add(empty);
                 return;
             }
 
+            if (_settings.LinkMonitors)
+            {
+                _monitorList.Visibility = Visibility.Collapsed;
+                return;
+            }
+
+            _monitorList.Visibility = Visibility.Visible;
+
             foreach (var monitor in _monitors)
             {
-                var row = new StackPanel { Spacing = 4 };
+                // Slider already carries 14px built-in top/bottom margin around its 4px track.
+                var row = new StackPanel { Spacing = 0 };
                 var heading = new Grid();
                 heading.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
                 heading.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-                var name = new TextBlock
-                {
-                    Text = monitor.Name,
-                    TextTrimming = TextTrimming.CharacterEllipsis,
-                    VerticalAlignment = VerticalAlignment.Center,
-                    FontSize = 14,
-                    FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
-                };
-                var value = new TextBlock
-                {
-                    Text = FormatMonitorValue(monitor),
-                    Foreground = TryGetBrush(monitor.Supported ? "TextFillColorSecondaryBrush" : "TextFillColorTertiaryBrush"),
-                    VerticalAlignment = VerticalAlignment.Center,
-                    Margin = new Thickness(10, 0, 0, 0),
-                    FontSize = 12,
-                };
+                var name = CreateThemedTextBlock("BodyStrongTextBlockStyle");
+                name.Text = monitor.Name;
+                name.TextWrapping = TextWrapping.NoWrap;
+                name.TextTrimming = TextTrimming.CharacterEllipsis;
+                name.VerticalAlignment = VerticalAlignment.Center;
+                name.IsTextTrimmedChanged += (tb, _) =>
+                    ToolTipService.SetToolTip(tb, tb.IsTextTrimmed ? tb.Text : null);
+
+                var value = CreateThemedTextBlock("CaptionTextBlockStyle", "TextFillColorSecondaryBrush");
+                value.Text = FormatMonitorValue(monitor);
+                value.TextWrapping = TextWrapping.NoWrap;
+                value.VerticalAlignment = VerticalAlignment.Center;
+                value.Margin = new Thickness(8, 0, 0, 0);
+                Typography.SetNumeralAlignment(value, FontNumeralAlignment.Tabular);
+
                 Grid.SetColumn(value, 1);
                 heading.Children.Add(name);
                 heading.Children.Add(value);
                 row.Children.Add(heading);
 
                 Slider? slider = null;
-                if (monitor.Supported && !_settings.LinkMonitors)
+                if (monitor.Supported)
                 {
                     slider = new Slider
                     {
@@ -649,11 +649,7 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
 
         var requested = (byte)Math.Clamp((int)Math.Round(e.NewValue), 0, 100);
         foreach (var target in supported)
-        {
             target.Percent = requested;
-            if (_rows.TryGetValue(target.Id, out var row))
-                row.ValueText.Text = FormatMonitorValue(target);
-        }
 
         if (_sharedValueText is not null) _sharedValueText.Text = $"{requested}%";
         if (_sharedHintText is not null) _sharedHintText.Visibility = Visibility.Collapsed;
@@ -782,21 +778,38 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
             ? $"{supported[0].Percent}%"
             : "Mixed";
 
+    private static int GetWheelBrightnessChange(int delta)
+    {
+        if (delta == 0) return 0;
+        var steps = Math.Max(1, Math.Abs(delta) / 120);
+        return Math.Sign(delta) * steps * 2;
+    }
+
+    private void OnSliderPointerWheelChanged(object sender, PointerRoutedEventArgs e)
+    {
+        if (_disposed || _updatingControls || sender is not Slider slider || !slider.IsEnabled) return;
+
+        var delta = e.GetCurrentPoint(slider).Properties.MouseWheelDelta;
+        var change = GetWheelBrightnessChange(delta);
+        if (change == 0) return;
+
+        var next = Math.Clamp(slider.Value + change, slider.Minimum, slider.Maximum);
+        if (Math.Abs(next - slider.Value) >= 0.001)
+            slider.Value = next;
+
+        e.Handled = true;
+    }
+
     private UIElement CreateSliderRow(Slider slider)
     {
-        var icon = new FontIcon
-        {
-            Glyph = "\uE706",
-            FontFamily = new FontFamily("Segoe Fluent Icons"),
-            FontSize = 16,
-            VerticalAlignment = VerticalAlignment.Center,
-            Foreground = TryGetBrush("TextFillColorSecondaryBrush"),
-        };
+        var icon = CreateSymbolIcon("\uE706", 16, "TextFillColorSecondaryBrush");
+        icon.VerticalAlignment = VerticalAlignment.Center;
         AutomationProperties.SetAccessibilityView(icon, Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw);
 
         slider.VerticalAlignment = VerticalAlignment.Center;
+        slider.PointerWheelChanged += OnSliderPointerWheelChanged;
 
-        var grid = new Grid { ColumnSpacing = 10 };
+        var grid = new Grid { ColumnSpacing = 8 };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         grid.Children.Add(icon);
@@ -807,28 +820,17 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
 
     private UIElement CreatePreviewItem(string glyph, string text, out TextBlock valueText)
     {
-        var primary = TryGetBrush("TextFillColorPrimaryBrush");
-        var icon = new FontIcon
-        {
-            Glyph = glyph,
-            FontFamily = new FontFamily("Segoe Fluent Icons"),
-            FontSize = 15,
-            VerticalAlignment = VerticalAlignment.Center,
-        };
-        if (primary is not null)
-            icon.Foreground = primary;
+        var icon = CreateSymbolIcon(glyph, 15, "TextFillColorPrimaryBrush");
+        icon.VerticalAlignment = VerticalAlignment.Center;
 
-        valueText = new TextBlock
-        {
-            Text = text,
-            FontSize = 13,
-            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
-            TextTrimming = TextTrimming.CharacterEllipsis,
-            VerticalAlignment = VerticalAlignment.Center,
-            LineHeight = 16,
-        };
-        if (primary is not null)
-            valueText.Foreground = primary;
+        valueText = CreateThemedTextBlock("CaptionTextBlockStyle", "TextFillColorPrimaryBrush");
+        valueText.Text = text;
+        valueText.FontSize = 13;
+        valueText.FontWeight = Microsoft.UI.Text.FontWeights.SemiBold;
+        valueText.TextWrapping = TextWrapping.NoWrap;
+        valueText.TextTrimming = TextTrimming.CharacterEllipsis;
+        valueText.VerticalAlignment = VerticalAlignment.Center;
+        valueText.LineHeight = 16;
 
         var item = new StackPanel
         {
@@ -948,8 +950,26 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
         catch { }
     }
 
-    private static Brush? TryGetBrush(string key) =>
-        Application.Current.Resources.TryGetValue(key, out var value) ? value as Brush : null;
+    // Load ThemeResource / SymbolThemeFontFamily through XAML so brushes follow the flyout/taskbar theme dynamically.
+    private static TextBlock CreateThemedTextBlock(string styleKey, string? brushKey = null)
+    {
+        var foregroundAttr = brushKey is null
+            ? string.Empty
+            : $" Foreground=\"{{ThemeResource {brushKey}}}\"";
+        return (TextBlock)XamlReader.Load(
+            $"<TextBlock xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\" Style=\"{{StaticResource {styleKey}}}\"{foregroundAttr} />");
+    }
+
+    private static FontIcon CreateSymbolIcon(string glyph, double fontSize, string? brushKey = null)
+    {
+        var foregroundAttr = brushKey is null
+            ? string.Empty
+            : $" Foreground=\"{{ThemeResource {brushKey}}}\"";
+        var icon = (FontIcon)XamlReader.Load(
+            $"<FontIcon xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\" FontFamily=\"{{ThemeResource SymbolThemeFontFamily}}\" FontSize=\"{fontSize}\"{foregroundAttr} />");
+        icon.Glyph = glyph;
+        return icon;
+    }
 }
 
 internal enum BrightnessBackend
