@@ -4,12 +4,14 @@ A WidBar widget for reading and adjusting brightness on connected displays.
 
 ## Features
 
-- Lists displays using the names Windows reports.
+- Lists displays using the names Windows reports, sorted primary first and left-to-right.
 - Uses WMI brightness methods for compatible built-in displays and DDC/CI for compatible external monitors.
 - Marks detected displays unsupported when neither control path can read and change brightness.
 - Supports separate sliders and a linked shared level. Turning link mode on leaves current levels alone; the next slider movement sets all supported displays to that value.
-- Applies changes as the slider moves and refreshes monitor state every two minutes.
-- Shows each supported display's percentage in the taskbar preview.
+- Applies changes as the slider moves, refreshes on display/power changes, and polls every two minutes.
+- Shows each supported display's percentage in the taskbar preview with mouse-wheel brightness adjustment.
+- Provides a settings window for taskbar preview layout (display count, icons, percent sign) and per-display DDC/CI controls (such as contrast, volume, color preset, input source, and power mode).
+- Asks for confirmation before switching input source or putting a display into standby/suspend/off.
 
 ## Build & Deploy
 
@@ -36,4 +38,4 @@ Add-AppxPackage -Register "$layout\AppxManifest.xml" -ForceApplicationShutdown
 
 After registering for the first time, open WidBar's **Layout** page and drag **Display Control** onto the taskbar. On subsequent updates, `scripts/deploy.ps1` restarts WidBar automatically (`-RestartOnly` restarts without rebuilding).
 
-The widget requires Windows 10 version 1809 or later. Brightness APIs vary by monitor and connection; unsupported displays stay visible in the flyout.
+The widget requires Windows 11 version 22H2 (build 22621) or later. Brightness and DDC/CI controls vary by monitor and connection; unsupported displays stay visible in the flyout.

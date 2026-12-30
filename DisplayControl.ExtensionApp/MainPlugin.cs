@@ -54,11 +54,18 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
     private TextBlock? _sharedHintText;
     private DispatcherTimer? _pollTimer;
     private DispatcherTimer? _settleTimer;
+    private DispatcherTimer? _systemRefreshTimer;
     private bool _refreshing;
     private bool _updatingControls;
     private bool _disposed;
     private bool _writerRunning;
     private bool _hasReadOnce;
+    private bool _hasExplicitSettings;
+    private bool _baseSettingsLinkMonitors;
+    private LinkOverrideState? _linkOverride;
+    private bool _confirmDialogOpen;
+    private DateTimeOffset _writeErrorUntilUtc = DateTimeOffset.MinValue;
+    private string? _writeErrorText;
     private bool _suppressInitialFocus;
     private bool _isFlyoutOpen;
     private bool _isFlyoutUserSizing;
@@ -225,6 +232,8 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
         public string ToJson() => JsonSerializer.Serialize(this);
     }
 
+    private sealed record LinkOverrideState(bool LinkMonitors, bool BaseSettingsLink);
+
     private sealed class ExtraControlElements
     {
         public FontIcon? Icon { get; init; }
@@ -232,6 +241,7 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
         public Slider? Slider { get; init; }
         public ToggleSwitch? Toggle { get; init; }
         public ComboBox? Combo { get; init; }
+        public uint? LastConfirmedValue { get; set; }
     }
 
     private sealed class MonitorRowElements
@@ -246,10 +256,14 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
     {
         await base.InitializeAsync(context);
         _dispatcher = DispatcherQueue.GetForCurrentThread();
-        var hasExplicit = !string.IsNullOrWhiteSpace(context.SettingsJson) && context.SettingsJson.Trim() != "{}";
-        _settings = hasExplicit
+        _hasExplicitSettings = !string.IsNullOrWhiteSpace(context.SettingsJson) && context.SettingsJson.Trim() != "{}";
+        _settings = _hasExplicitSettings
             ? Settings.FromJson(context.SettingsJson)
             : LoadLocalState();
+        _baseSettingsLinkMonitors = _settings.LinkMonitors;
+        _linkOverride = LoadLinkOverride();
+        if (_hasExplicitSettings && _linkOverride is not null && _linkOverride.BaseSettingsLink == _baseSettingsLinkMonitors)
+            _settings.LinkMonitors = _linkOverride.LinkMonitors;
 
         _pollTimer = new DispatcherTimer { Interval = TimeSpan.FromMinutes(2) };
         _pollTimer.Tick += OnPoll;
@@ -257,6 +271,9 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
 
         _settleTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(900) };
         _settleTimer.Tick += OnSettleTick;
+
+        _systemRefreshTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1500) };
+        _systemRefreshTimer.Tick += OnSystemRefreshTick;
 
         await RefreshAsync();
     }
@@ -308,15 +325,36 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
             return;
         }
 
+        if (supported.Length == 1)
+        {
+            var single = supported[0];
+            var requestedOnly = (byte)Math.Clamp(single.Percent + change, 0, 100);
+            SetMonitorBrightnessLocal(single, requestedOnly);
+            UpdateMonitorRowsInPlace();
+            UpdateSharedPanel();
+
+            UpdatePreview();
+            QueueBrightnessWrites([single.Id], requestedOnly);
+            e.Handled = true;
+            return;
+        }
+
         var point = e.GetCurrentPoint(_previewRoot).Position;
         MonitorState? target = null;
+        double bestDistance = double.MaxValue;
         foreach (var monitor in supported)
         {
-            if (_previewValueTexts.TryGetValue(monitor.Id, out var valueText) &&
-                valueText.TransformToVisual(_previewRoot).TransformBounds(new Windows.Foundation.Rect(0, 0, valueText.ActualWidth, valueText.ActualHeight)).Contains(point))
+            if (_previewValueTexts.TryGetValue(monitor.Id, out var valueText) && valueText.ActualWidth > 0)
             {
-                target = monitor;
-                break;
+                var bounds = valueText.TransformToVisual(_previewRoot)
+                    .TransformBounds(new Windows.Foundation.Rect(0, 0, valueText.ActualWidth, valueText.ActualHeight));
+                var centerX = bounds.X + bounds.Width / 2.0;
+                var distance = Math.Abs(point.X - centerX);
+                if (distance < bestDistance)
+                {
+                    bestDistance = distance;
+                    target = monitor;
+                }
             }
         }
         if (target is null) return;
@@ -462,6 +500,8 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
         var draft = !string.IsNullOrWhiteSpace(context.SettingsJson) && context.SettingsJson.Trim() != "{}"
             ? Settings.FromJson(context.SettingsJson)
             : _settings.Clone();
+        // Always reflect the effective link mode (including flyout toggle overrides).
+        draft.LinkMonitors = _settings.LinkMonitors;
 
         var updating = false;
         var hostAlive = true;
@@ -531,6 +571,7 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
         {
             if (updating) return;
             draft.LinkMonitors = linkToggle.IsOn;
+            ClearLinkOverride();
             UpdateSettingsPreview();
             context.SaveSettings(draft.ToJson());
             context.RequestPreviewRefresh();
@@ -707,12 +748,38 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
         }
 
         var displaysSectionHeader = CreateSettingsSectionHeader("Displays");
+        var refreshIcon = CreateSymbolIcon("\uE72C", 13, "TextFillColorSecondaryBrush");
+        AutomationProperties.SetAccessibilityView(refreshIcon, Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw);
+        var refreshButton = new Button
+        {
+            Width = 28,
+            Height = 28,
+            MinWidth = 0,
+            MinHeight = 0,
+            Padding = new Thickness(0),
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Center,
+            Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
+            BorderThickness = new Thickness(0),
+            CornerRadius = new CornerRadius(4),
+            Content = refreshIcon,
+        };
+        ToolTipService.SetToolTip(refreshButton, "Re-scan display capabilities");
+        AutomationProperties.SetName(refreshButton, "Re-scan display capabilities");
+
+        var displaysHeaderRow = new Grid();
+        displaysHeaderRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        displaysHeaderRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        displaysHeaderRow.Children.Add(displaysSectionHeader);
+        Grid.SetColumn(refreshButton, 1);
+        displaysHeaderRow.Children.Add(refreshButton);
+
         var displaysSection = new StackPanel
         {
             Spacing = 6,
             Children =
             {
-                displaysSectionHeader,
+                displaysHeaderRow,
                 displayCardsPanel,
             },
         };
@@ -787,44 +854,62 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
             }
         };
 
-        var settingsSnapshot = _settings.Clone();
-        bool ShouldRead(string monitorId, string featureKey)
+        void ProbeAndUpdateDisplayCards(bool forceProbe)
         {
-            var defaultEnabled = DisplayFeatureCatalog.ByKey.TryGetValue(featureKey, out var def) && def.DefaultEnabled;
-            return settingsSnapshot.IsControlEnabled(monitorId, featureKey, defaultEnabled);
+            refreshButton.IsEnabled = false;
+            var currentSettingsSnapshot = _settings.Clone();
+            bool ShouldReadLocal(string monitorId, string featureKey)
+            {
+                var defaultEnabled = DisplayFeatureCatalog.ByKey.TryGetValue(featureKey, out var def) && def.DefaultEnabled;
+                return currentSettingsSnapshot.IsControlEnabled(monitorId, featureKey, defaultEnabled);
+            }
+
+            _ = Task.Run(() => _service.ReadAll(ShouldReadLocal, forceProbeCapabilities: forceProbe))
+                .ContinueWith(task =>
+                {
+                    if (task.IsFaulted || task.IsCanceled)
+                    {
+                        Trace.WriteLine($"[DisplayControl] Settings capability probe failed: {task.Exception?.GetBaseException().Message}");
+                        _dispatcher?.TryEnqueue(() =>
+                        {
+                            if (!_disposed && hostAlive)
+                                refreshButton.IsEnabled = true;
+                        });
+                        return;
+                    }
+
+                    var discovered = task.Result;
+                    _dispatcher?.TryEnqueue(() =>
+                    {
+                        if (_disposed || !hostAlive) return;
+                        refreshButton.IsEnabled = true;
+                        RebuildDisplayCards(discovered, loading: false);
+
+                        if (!_refreshing && DateTimeOffset.UtcNow - _lastUserChangeUtc > TimeSpan.FromMilliseconds(500))
+                        {
+                            _hasReadOnce = true;
+                            _monitors.Clear();
+                            foreach (var state in discovered)
+                                _monitors.Add(state);
+                            SyncMonitorUi(forceRebuild: false);
+                            UpdatePreview();
+                            UpdateStatus();
+                        }
+                        else
+                        {
+                            UpdateSettingsPreview(discovered);
+                        }
+                    });
+                }, TaskScheduler.Default);
         }
 
-        _ = Task.Run(() => _service.ReadAll(ShouldRead, forceProbeCapabilities: true))
-            .ContinueWith(task =>
-            {
-                if (task.IsFaulted || task.IsCanceled)
-                {
-                    Trace.WriteLine($"[DisplayControl] Settings capability probe failed: {task.Exception?.GetBaseException().Message}");
-                    return;
-                }
+        refreshButton.Click += (_, _) =>
+        {
+            if (!_disposed && hostAlive)
+                ProbeAndUpdateDisplayCards(forceProbe: true);
+        };
 
-                var discovered = task.Result;
-                _dispatcher?.TryEnqueue(() =>
-                {
-                    if (_disposed || !hostAlive) return;
-                    RebuildDisplayCards(discovered, loading: false);
-
-                    if (!_refreshing && DateTimeOffset.UtcNow - _lastUserChangeUtc > TimeSpan.FromMilliseconds(500))
-                    {
-                        _hasReadOnce = true;
-                        _monitors.Clear();
-                        foreach (var state in discovered)
-                            _monitors.Add(state);
-                        SyncMonitorUi(forceRebuild: false);
-                        UpdatePreview();
-                        UpdateStatus();
-                    }
-                    else
-                    {
-                        UpdateSettingsPreview(discovered);
-                    }
-                });
-            }, TaskScheduler.Default);
+        ProbeAndUpdateDisplayCards(forceProbe: false);
 
         return root;
     }
@@ -1052,9 +1137,30 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
 
     public override void OnSettingsDraftChanged(string settingsJson)
     {
-        var next = string.IsNullOrWhiteSpace(settingsJson) || settingsJson.Trim() == "{}"
-            ? LoadLocalState()
-            : Settings.FromJson(settingsJson);
+        var hasExplicit = !string.IsNullOrWhiteSpace(settingsJson) && settingsJson.Trim() != "{}";
+        Settings next;
+        if (hasExplicit)
+        {
+            _hasExplicitSettings = true;
+            next = Settings.FromJson(settingsJson);
+            if (_linkOverride is not null && _linkOverride.BaseSettingsLink == next.LinkMonitors)
+            {
+                next.LinkMonitors = _linkOverride.LinkMonitors;
+            }
+            else if (_linkOverride is not null && next.LinkMonitors != _linkOverride.LinkMonitors)
+            {
+                _baseSettingsLinkMonitors = next.LinkMonitors;
+                ClearLinkOverride();
+            }
+            else if (_linkOverride is null)
+            {
+                _baseSettingsLinkMonitors = next.LinkMonitors;
+            }
+        }
+        else
+        {
+            next = LoadLocalState();
+        }
         ApplySettings(next, persistLocal: false);
     }
 
@@ -1095,16 +1201,62 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
         _pollTimer = null;
         _settleTimer?.Stop();
         _settleTimer = null;
+        _systemRefreshTimer?.Stop();
+        _systemRefreshTimer = null;
+        if (_previewRoot is not null)
+            _previewRoot.PointerWheelChanged -= OnPreviewPointerWheelChanged;
+        if (_flyoutRoot is not null)
+            _flyoutRoot.GettingFocus -= OnFlyoutGettingFocus;
         DetachFlyoutWindowHooks();
         _service.Dispose();
         return ValueTask.CompletedTask;
+    }
+
+    private void ScheduleSystemRefresh()
+    {
+        if (_disposed) return;
+        _dispatcher?.TryEnqueue(() =>
+        {
+            if (_disposed || _systemRefreshTimer is null) return;
+            _systemRefreshTimer.Stop();
+            _systemRefreshTimer.Start();
+        });
+    }
+
+    private async void OnSystemRefreshTick(object? sender, object e)
+    {
+        try
+        {
+            _systemRefreshTimer?.Stop();
+            if (_disposed) return;
+            if (DateTimeOffset.UtcNow - _lastUserChangeUtc < TimeSpan.FromSeconds(1.5))
+                return;
+            await RefreshAsync();
+        }
+        catch (Exception ex)
+        {
+            Trace.WriteLine($"[DisplayControl] System event refresh failed: {ex.Message}");
+        }
     }
 
     private void ApplyLinkMode(bool linkEnabled, bool persistLocal)
     {
         var next = _settings.Clone();
         next.LinkMonitors = linkEnabled;
-        ApplySettings(next, persistLocal);
+        if (persistLocal)
+        {
+            if (_hasExplicitSettings)
+            {
+                _linkOverride = new LinkOverrideState(linkEnabled, _baseSettingsLinkMonitors);
+                SaveLinkOverride(_linkOverride);
+            }
+            else
+            {
+                SaveLocalState(next);
+                ClearLinkOverride();
+            }
+        }
+        ApplySettings(next, persistLocal: false);
     }
 
     private void ApplySettings(Settings next, bool persistLocal)
@@ -1284,7 +1436,7 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
         UpdateSharedPanel();
         UpdateStatus();
         UpdateFlyoutBodyBottomMargin();
-        if (_isFlyoutOpen && structureChanged)
+        if (_isFlyoutOpen && structureChanged && Context?.IsBoardTile != true)
             PlayFlyoutContentFade();
         _measureDirty = true;
         ScheduleFlyoutResize(recheckAfterLayout: true);
@@ -1602,10 +1754,27 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
 
             var capturedMonitor = monitor;
             var capturedFeature = feature;
+            var extraRef = new ExtraControlElements
+            {
+                Combo = combo,
+                LastConfirmedValue = feature.HasValue ? feature.CurrentValue : null,
+            };
             combo.SelectionChanged += (_, _) =>
             {
+                if (_updatingControls || _disposed) return;
                 if (combo.SelectedItem is ComboBoxItem item && item.Tag is uint val)
+                {
+                    if (RequiresConfirmation(capturedFeature.Definition, val) &&
+                        extraRef.LastConfirmedValue != val)
+                    {
+                        var previous = extraRef.LastConfirmedValue;
+                        _ = ConfirmAndApplyFeatureChoiceAsync(capturedMonitor, capturedFeature, extraRef, previous, val, item.Content?.ToString() ?? capturedFeature.Definition.FormatValueLabel(val));
+                        return;
+                    }
+
+                    extraRef.LastConfirmedValue = val;
                     OnFeatureChoiceChanged(capturedMonitor, capturedFeature, val);
+                }
             };
 
             var row = new Grid { ColumnSpacing = 8, MinHeight = 36, Margin = new Thickness(0, 2, 0, 0) };
@@ -1618,7 +1787,7 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
             Grid.SetColumn(combo, 2);
             row.Children.Add(combo);
 
-            elements = new ExtraControlElements { Combo = combo };
+            elements = extraRef;
             return row;
         }
     }
@@ -1667,6 +1836,7 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
                         extra.Combo.IsEnabled = feature.HasValue;
                         if (feature.HasValue)
                         {
+                            extra.LastConfirmedValue = feature.CurrentValue;
                             foreach (var obj in extra.Combo.Items)
                             {
                                 if (obj is ComboBoxItem item && item.Tag is uint val && val == feature.CurrentValue)
@@ -1763,6 +1933,93 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
         feature.CurrentValue = requested;
         feature.HasValue = true;
         QueueFeatureWrite(monitor.Id, feature.Definition.Key, requested);
+    }
+
+    private static bool RequiresConfirmation(DisplayFeatureDefinition definition, uint value) =>
+        string.Equals(definition.Key, DisplayFeatureCatalog.InputSource.Key, StringComparison.OrdinalIgnoreCase) ||
+        (string.Equals(definition.Key, DisplayFeatureCatalog.PowerMode.Key, StringComparison.OrdinalIgnoreCase) && value != 0x01);
+
+    private void SetComboSelectedValue(ComboBox combo, uint? value)
+    {
+        _updatingControls = true;
+        try
+        {
+            ComboBoxItem? match = null;
+            if (value is not null)
+            {
+                foreach (var obj in combo.Items)
+                {
+                    if (obj is ComboBoxItem item && item.Tag is uint itemVal && itemVal == value.Value)
+                    {
+                        match = item;
+                        break;
+                    }
+                }
+            }
+            combo.SelectedItem = match;
+        }
+        finally
+        {
+            _updatingControls = false;
+        }
+    }
+
+    private async Task ConfirmAndApplyFeatureChoiceAsync(
+        MonitorState monitor,
+        DisplayFeatureState feature,
+        ExtraControlElements extra,
+        uint? previousValue,
+        uint requestedValue,
+        string valueLabel)
+    {
+        var combo = extra.Combo;
+        if (combo is null) return;
+
+        // Revert immediately until the user confirms.
+        SetComboSelectedValue(combo, previousValue);
+
+        if (_confirmDialogOpen || _disposed || combo.XamlRoot is null)
+            return;
+
+        _confirmDialogOpen = true;
+        try
+        {
+            var isInput = string.Equals(feature.Definition.Key, DisplayFeatureCatalog.InputSource.Key, StringComparison.OrdinalIgnoreCase);
+            var title = isInput
+                ? $"Switch {monitor.Name} input?"
+                : $"Change {monitor.Name} power mode?";
+            var content = isInput
+                ? $"Switch this display to {valueLabel}? You may temporarily lose your picture if nothing is connected to that input."
+                : $"Set this display to {valueLabel}? Your screen may turn off until you wake it with the monitor controls.";
+
+            var dialog = new ContentDialog
+            {
+                XamlRoot = combo.XamlRoot,
+                Title = title,
+                Content = content,
+                PrimaryButtonText = isInput ? "Switch" : "Change",
+                CloseButtonText = "Cancel",
+                DefaultButton = ContentDialogButton.Close,
+            };
+
+            using var modal = Context?.IsBoardTile == true ? null : WidgetFlyout.EnterModalScope();
+            var result = await dialog.ShowAsync();
+            if (result != ContentDialogResult.Primary || _disposed)
+                return;
+
+            extra.LastConfirmedValue = requestedValue;
+            SetComboSelectedValue(combo, requestedValue);
+            OnFeatureChoiceChanged(monitor, feature, requestedValue);
+        }
+        catch (Exception ex)
+        {
+            Trace.WriteLine($"[DisplayControl] Confirmation dialog failed: {ex.Message}");
+            SetComboSelectedValue(combo, previousValue);
+        }
+        finally
+        {
+            _confirmDialogOpen = false;
+        }
     }
 
     private void OnFeatureChoiceChanged(MonitorState monitor, DisplayFeatureState feature, uint value)
@@ -1878,12 +2135,19 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
                 {
                     if (_statusText is not null)
                     {
-                        _statusText.Text = $"Could not update: {string.Join(", ", failed)}.";
+                        _writeErrorText = $"Could not update: {string.Join(", ", failed)}.";
+                        _writeErrorUntilUtc = DateTimeOffset.UtcNow.AddSeconds(5);
+                        _statusText.Text = _writeErrorText;
                         _statusText.Visibility = Visibility.Visible;
                         UpdateFlyoutBodyBottomMargin();
                         ScheduleFlyoutResize();
                     }
                 });
+            }
+            else if (_writeErrorText is not null)
+            {
+                _writeErrorText = null;
+                _writeErrorUntilUtc = DateTimeOffset.MinValue;
             }
 
             bool hasMore;
@@ -1902,6 +2166,15 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
     private void UpdateStatus()
     {
         if (_statusText is null) return;
+        if (_writeErrorText is not null && DateTimeOffset.UtcNow < _writeErrorUntilUtc)
+        {
+            _statusText.Text = _writeErrorText;
+            _statusText.Visibility = Visibility.Visible;
+            UpdateFlyoutBodyBottomMargin();
+            ScheduleFlyoutResize();
+            return;
+        }
+        _writeErrorText = null;
         var unsupported = _monitors.Where(m => !m.Supported && m.Features.Count == 0).Select(m => m.Name).ToArray();
         if (unsupported.Length == 0)
         {
@@ -1938,11 +2211,11 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
         var leadingIconWidth = settings.ShowTaskbarIcons ? 21 : 0;
         var valueWidth = settings.ShowPercentSign ? 41 : 29;
         const int separatorWidth = 16;
-        // Keep the runtime width within the 260px width declared in the project metadata.
+        // Initial catalog width is 260px (fits up to 4 displays with icons and %); allow expansion up to 420px for 5+ displays.
         return Math.Clamp(
             20 + leadingIconWidth + visible.Length * valueWidth + (visible.Length - 1) * separatorWidth,
             48,
-            260);
+            420);
     }
 
     private static byte GetLinkedDisplayPercent(MonitorState[] supported) =>
@@ -2191,12 +2464,27 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
             return _settings.IsControlEnabled(m.Id, DisplayFeatureCatalog.BrightnessKey, true)
                 ? $"{m.Name}: {m.Percent}%"
                 : $"{m.Name}: Hidden";
-        });
+        }).ToList();
+        if (GetBrightnessEnabledMonitors().Length > 0)
+            lines.Add("Scroll to adjust brightness");
         ToolTipService.SetToolTip(_previewRoot, string.Join("\n", lines));
     }
 
+    private string? SharedStateDirectory =>
+        Context is null
+            ? null
+            : string.IsNullOrWhiteSpace(Context.SharedDataDirectory)
+                ? Context.DataDirectory
+                : Context.SharedDataDirectory;
+
     private string? LocalStatePath =>
+        SharedStateDirectory is null ? null : Path.Combine(SharedStateDirectory, "state.json");
+
+    private string? LegacyLocalStatePath =>
         Context is null ? null : Path.Combine(Context.DataDirectory, "state.json");
+
+    private string? LinkStatePath =>
+        SharedStateDirectory is null ? null : Path.Combine(SharedStateDirectory, "link-state.json");
 
     private Settings LoadLocalState()
     {
@@ -2205,8 +2493,15 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
             var path = LocalStatePath;
             if (path is not null && File.Exists(path))
                 return Settings.FromJson(File.ReadAllText(path));
+
+            var legacyPath = LegacyLocalStatePath;
+            if (legacyPath is not null && !string.Equals(legacyPath, path, StringComparison.OrdinalIgnoreCase) && File.Exists(legacyPath))
+                return Settings.FromJson(File.ReadAllText(legacyPath));
         }
-        catch { }
+        catch (Exception ex)
+        {
+            Trace.WriteLine($"[DisplayControl] Failed to load local state: {ex.Message}");
+        }
         return new Settings();
     }
 
@@ -2218,7 +2513,54 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
             if (path is not null)
                 File.WriteAllText(path, settings.ToJson());
         }
-        catch { }
+        catch (Exception ex)
+        {
+            Trace.WriteLine($"[DisplayControl] Failed to save local state: {ex.Message}");
+        }
+    }
+
+    private LinkOverrideState? LoadLinkOverride()
+    {
+        try
+        {
+            var path = LinkStatePath;
+            if (path is not null && File.Exists(path))
+                return JsonSerializer.Deserialize<LinkOverrideState>(File.ReadAllText(path));
+        }
+        catch (Exception ex)
+        {
+            Trace.WriteLine($"[DisplayControl] Failed to load link override: {ex.Message}");
+        }
+        return null;
+    }
+
+    private void SaveLinkOverride(LinkOverrideState state)
+    {
+        try
+        {
+            var path = LinkStatePath;
+            if (path is not null)
+                File.WriteAllText(path, JsonSerializer.Serialize(state));
+        }
+        catch (Exception ex)
+        {
+            Trace.WriteLine($"[DisplayControl] Failed to save link override: {ex.Message}");
+        }
+    }
+
+    private void ClearLinkOverride()
+    {
+        _linkOverride = null;
+        try
+        {
+            var path = LinkStatePath;
+            if (path is not null && File.Exists(path))
+                File.Delete(path);
+        }
+        catch (Exception ex)
+        {
+            Trace.WriteLine($"[DisplayControl] Failed to clear link override: {ex.Message}");
+        }
     }
 
     private int ComputeInitialFlyoutHeight()
@@ -2384,6 +2726,14 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
 
     private IntPtr OnFlyoutWindowSubclass(IntPtr hwnd, uint msg, UIntPtr wParam, IntPtr lParam, UIntPtr uIdSubclass, UIntPtr dwRefData)
     {
+        if (msg == FlyoutWindowInterop.WmDisplayChange ||
+            (msg == FlyoutWindowInterop.WmPowerBroadcast &&
+             (wParam == FlyoutWindowInterop.PbtApmResumeAutomatic || wParam == FlyoutWindowInterop.PbtApmResumeSuspend)))
+        {
+            ScheduleSystemRefresh();
+            return FlyoutWindowInterop.DefSubclassProc(hwnd, msg, wParam, lParam);
+        }
+
         if (msg == FlyoutWindowInterop.WmEnterSizeMove || msg == FlyoutWindowInterop.WmSizing)
         {
             _isFlyoutUserSizing = true;
@@ -2878,7 +3228,7 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
 
     private void PlayFlyoutContentFade()
     {
-        if (_flyoutBody is null || _disposed)
+        if (_flyoutBody is null || _disposed || Context?.IsBoardTile == true)
             return;
 
         StopFlyoutContentFade();
@@ -2927,9 +3277,13 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
     {
         public const uint MonitorDefaultToNull = 0;
         public const uint WmWindowPosChanging = 0x0046;
+        public const uint WmDisplayChange = 0x007E;
+        public const uint WmPowerBroadcast = 0x0218;
         public const uint WmSizing = 0x0214;
         public const uint WmEnterSizeMove = 0x0231;
         public const uint WmExitSizeMove = 0x0232;
+        public static readonly UIntPtr PbtApmResumeSuspend = new(0x0007);
+        public static readonly UIntPtr PbtApmResumeAutomatic = new(0x0012);
         public const uint SwpNoSize = 0x0001;
         public const uint SwpNoMove = 0x0002;
         public const uint SwpNoZOrder = 0x0004;
@@ -3103,36 +3457,51 @@ internal sealed class DisplayControlService : IDisposable
     private const byte VcpContrast = 0x12;
     private const uint MonitorInfoPrimary = 0x00000001;
 
-    private readonly object _gate = new();
-    private readonly Dictionary<string, CachedDdcCapabilities> _ddcCapsCache = new(StringComparer.OrdinalIgnoreCase);
+    // Shared across all widget instances in the same process so taskbar copies and board tiles
+    // serialize DDC/CI and WMI access and reuse cached capabilities and ranges.
+    private static readonly object s_gate = new();
+    private static readonly Dictionary<string, CachedDdcCapabilities> s_ddcCapsCache = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly Dictionary<string, CachedBrightnessRange> s_ddcBrightnessCache = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly Dictionary<string, string> s_displayNamesCache = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly Dictionary<string, bool> s_isWmiDisplayCache = new(StringComparer.OrdinalIgnoreCase);
 
     private sealed record CachedDdcCapabilities(bool HasDdc, Dictionary<byte, IReadOnlyList<uint>> VcpFeatures);
+    private sealed record CachedBrightnessRange(uint Min, uint Max, BrightnessBackend Backend);
 
     public IReadOnlyList<MonitorState> ReadAll(
         Func<string, string, bool>? shouldReadFeature = null,
         bool forceProbeCapabilities = false)
     {
-        lock (_gate)
+        lock (s_gate)
         {
             var wmiReadings = ReadWmiBrightness();
             var wmiMethodInstances = ReadWmiBrightnessMethodInstances();
             var wmiNames = ReadWmiFriendlyNames();
             var namedDisplays = ResolveAndSortDisplays(EnumerateDisplays(), wmiNames);
             var activeIds = new HashSet<string>(namedDisplays.Select(d => d.Display.Id), StringComparer.OrdinalIgnoreCase);
-            foreach (var staleId in _ddcCapsCache.Keys.Where(id => !activeIds.Contains(id)).ToArray())
-                _ddcCapsCache.Remove(staleId);
+            foreach (var staleId in s_ddcCapsCache.Keys.Where(id => !activeIds.Contains(id)).ToArray())
+                s_ddcCapsCache.Remove(staleId);
+            foreach (var staleId in s_ddcBrightnessCache.Keys.Where(id => !activeIds.Contains(id)).ToArray())
+                s_ddcBrightnessCache.Remove(staleId);
+            foreach (var staleId in s_displayNamesCache.Keys.Where(id => !activeIds.Contains(id)).ToArray())
+                s_displayNamesCache.Remove(staleId);
+            foreach (var staleId in s_isWmiDisplayCache.Keys.Where(id => !activeIds.Contains(id)).ToArray())
+                s_isWmiDisplayCache.Remove(staleId);
 
             var result = new List<MonitorState>(namedDisplays.Length);
 
             for (int i = 0; i < namedDisplays.Length; i++)
             {
                 var (display, name) = namedDisplays[i];
+                s_displayNamesCache[display.Id] = name;
                 var isInternal = display.OutputTechnology == DisplayConfigOutputTechnologyInternal;
 
                 var wmiPercent = FindWmiBrightness(display.NormalizedKey, wmiReadings);
                 var hasWmiMethod = wmiMethodInstances.Any(inst => InstanceKeysMatch(display.NormalizedKey, NormalizeInstanceKey(inst)));
                 if (wmiPercent is not null && hasWmiMethod)
                 {
+                    s_isWmiDisplayCache[display.Id] = true;
+                    s_ddcBrightnessCache.Remove(display.Id);
                     var features = new List<DisplayFeatureState>
                     {
                         new()
@@ -3157,6 +3526,7 @@ internal sealed class DisplayControlService : IDisposable
                     continue;
                 }
 
+                s_isWmiDisplayCache[display.Id] = false;
                 var state = ReadDdcDisplay(display, name, isInternal, shouldReadFeature, forceProbeCapabilities);
                 result.Add(state);
             }
@@ -3168,25 +3538,34 @@ internal sealed class DisplayControlService : IDisposable
     public IReadOnlyList<(string Label, bool Success)> SetFeatures(
         IReadOnlyList<(string MonitorId, string FeatureKey, uint Value)> targets)
     {
-        lock (_gate)
+        lock (s_gate)
         {
-            var wmiNames = ReadWmiFriendlyNames();
-            var namedDisplays = ResolveAndSortDisplays(EnumerateDisplays(), wmiNames);
-            var wmiObjects = GetWmiBrightnessObjects();
-            var results = new List<(string, bool)>();
+            var displays = EnumerateDisplays();
             var byMonitor = targets
                 .GroupBy(t => t.MonitorId, StringComparer.OrdinalIgnoreCase)
                 .ToDictionary(g => g.Key, g => g.ToArray(), StringComparer.OrdinalIgnoreCase);
 
+            var needsWmi = byMonitor.Keys.Any(id => !s_isWmiDisplayCache.TryGetValue(id, out var isWmi) || isWmi);
+            var wmiObjects = needsWmi ? GetWmiBrightnessObjects() : [];
+            var results = new List<(string, bool)>();
+
             try
             {
-                for (int i = 0; i < namedDisplays.Length; i++)
+                for (int i = 0; i < displays.Count; i++)
                 {
-                    var (display, name) = namedDisplays[i];
+                    var display = displays[i];
                     if (!byMonitor.TryGetValue(display.Id, out var monitorTargets))
                         continue;
 
-                    var wmiMonitor = wmiObjects.FirstOrDefault(item => InstanceKeysMatch(display.NormalizedKey, NormalizeInstanceKey(item.InstanceName)));
+                    var name = s_displayNamesCache.TryGetValue(display.Id, out var cachedName)
+                        ? cachedName
+                        : !string.IsNullOrWhiteSpace(display.FriendlyName)
+                            ? display.FriendlyName.Trim()
+                            : display.GdiDeviceName.Replace(@"\\.\", string.Empty, StringComparison.OrdinalIgnoreCase);
+
+                    var wmiMonitor = wmiObjects.Count > 0
+                        ? wmiObjects.FirstOrDefault(item => InstanceKeysMatch(display.NormalizedKey, NormalizeInstanceKey(item.InstanceName)))
+                        : null;
                     var ddcTargets = new List<(string FeatureKey, uint Value)>();
 
                     foreach (var target in monitorTargets)
@@ -3208,7 +3587,7 @@ internal sealed class DisplayControlService : IDisposable
 
                     if (ddcTargets.Count > 0)
                     {
-                        var ddcResults = TrySetDdcFeatures(display.MonitorHandle, name, ddcTargets);
+                        var ddcResults = TrySetDdcFeatures(display.Id, display.MonitorHandle, name, ddcTargets);
                         results.AddRange(ddcResults);
                     }
                 }
@@ -3437,7 +3816,10 @@ internal sealed class DisplayControlService : IDisposable
                 }
             }
         }
-        catch { }
+        catch (Exception ex)
+        {
+            Trace.WriteLine($"[DisplayControl] ReadWmiBrightness failed: {ex.Message}");
+        }
         return list;
     }
 
@@ -3456,7 +3838,10 @@ internal sealed class DisplayControlService : IDisposable
                 }
             }
         }
-        catch { }
+        catch (Exception ex)
+        {
+            Trace.WriteLine($"[DisplayControl] ReadWmiBrightnessMethodInstances failed: {ex.Message}");
+        }
         return list;
     }
 
@@ -3480,7 +3865,10 @@ internal sealed class DisplayControlService : IDisposable
                 }
             }
         }
-        catch { }
+        catch (Exception ex)
+        {
+            Trace.WriteLine($"[DisplayControl] ReadWmiFriendlyNames failed: {ex.Message}");
+        }
         return dict;
     }
 
@@ -3493,7 +3881,10 @@ internal sealed class DisplayControlService : IDisposable
             foreach (ManagementObject item in searcher.Get())
                 list.Add(new WmiMonitor(item));
         }
-        catch { }
+        catch (Exception ex)
+        {
+            Trace.WriteLine($"[DisplayControl] GetWmiBrightnessObjects failed: {ex.Message}");
+        }
         return list;
     }
 
@@ -3546,14 +3937,14 @@ internal sealed class DisplayControlService : IDisposable
         {
             foreach (var physical in physicalMonitors)
             {
-                var hasExisting = _ddcCapsCache.TryGetValue(display.Id, out var cachedCaps);
+                var hasExisting = s_ddcCapsCache.TryGetValue(display.Id, out var cachedCaps);
                 if (forceProbeCapabilities || !hasExisting || cachedCaps is null)
                 {
                     var vcpMap = ReadDdcCapabilitiesMap(physical.Handle, out var hasCaps);
                     if (vcpMap.Count > 0 || cachedCaps is null || cachedCaps.VcpFeatures.Count == 0)
                     {
                         cachedCaps = new CachedDdcCapabilities(hasCaps, vcpMap);
-                        _ddcCapsCache[display.Id] = cachedCaps;
+                        s_ddcCapsCache[display.Id] = cachedCaps;
                     }
                 }
 
@@ -3562,11 +3953,12 @@ internal sealed class DisplayControlService : IDisposable
                 var brightnessSupported = false;
                 var backend = BrightnessBackend.None;
 
-                if (TryReadBrightnessFromPhysical(physical.Handle, out var percent, out var readBackend))
+                if (TryReadBrightnessFromPhysical(physical.Handle, out var percent, out var readBackend, out var bMin, out var bMax))
                 {
                     brightnessPercent = percent;
                     brightnessSupported = true;
                     backend = readBackend;
+                    s_ddcBrightnessCache[display.Id] = new CachedBrightnessRange(bMin, bMax, readBackend);
                     features.Add(new DisplayFeatureState
                     {
                         Definition = DisplayFeatureCatalog.Brightness,
@@ -3575,6 +3967,10 @@ internal sealed class DisplayControlService : IDisposable
                         MaxValue = 100,
                         HasValue = true,
                     });
+                }
+                else
+                {
+                    s_ddcBrightnessCache.Remove(display.Id);
                 }
 
                 var hasCapsTable = cachedCaps.VcpFeatures.Count > 0;
@@ -3683,16 +4079,25 @@ internal sealed class DisplayControlService : IDisposable
         return [];
     }
 
-    private static bool TryReadBrightnessFromPhysical(IntPtr handle, out byte percent, out BrightnessBackend backend)
+    private static bool TryReadBrightnessFromPhysical(
+        IntPtr handle,
+        out byte percent,
+        out BrightnessBackend backend,
+        out uint minValue,
+        out uint maxValue)
     {
         percent = 0;
         backend = BrightnessBackend.None;
+        minValue = 0;
+        maxValue = 100;
 
         bool capsSupportBrightness = GetMonitorCapabilities(handle, out var caps, out _) && (caps & McCapsBrightness) != 0;
         if (GetMonitorBrightness(handle, out var min, out var current, out var max) && max > min)
         {
             percent = ToPercent(current, min, max);
             backend = BrightnessBackend.DdcHighLevel;
+            minValue = min;
+            maxValue = max;
             return true;
         }
 
@@ -3702,6 +4107,8 @@ internal sealed class DisplayControlService : IDisposable
         {
             percent = ToPercent(vcpCur, 0, vcpMax);
             backend = BrightnessBackend.DdcVcp;
+            minValue = 0;
+            maxValue = vcpMax;
             return true;
         }
 
@@ -3710,6 +4117,8 @@ internal sealed class DisplayControlService : IDisposable
         {
             percent = ToPercent(fallbackCur, 0, fallbackMax);
             backend = BrightnessBackend.DdcVcp;
+            minValue = 0;
+            maxValue = fallbackMax;
             return true;
         }
 
@@ -3741,6 +4150,7 @@ internal sealed class DisplayControlService : IDisposable
     }
 
     private static List<(string Label, bool Success)> TrySetDdcFeatures(
+        string monitorId,
         IntPtr hMonitor,
         string monitorName,
         List<(string FeatureKey, uint Value)> targets)
@@ -3768,7 +4178,7 @@ internal sealed class DisplayControlService : IDisposable
                 var ok = false;
                 foreach (var physical in physicalMonitors)
                 {
-                    if (TrySetSingleDdcFeature(physical.Handle, featureKey, value))
+                    if (TrySetSingleDdcFeature(monitorId, physical.Handle, featureKey, value))
                     {
                         ok = true;
                         break;
@@ -3785,23 +4195,41 @@ internal sealed class DisplayControlService : IDisposable
         }
     }
 
-    private static bool TrySetSingleDdcFeature(IntPtr handle, string featureKey, uint value)
+    private static bool TrySetSingleDdcFeature(string monitorId, IntPtr handle, string featureKey, uint value)
     {
         if (string.Equals(featureKey, DisplayFeatureCatalog.BrightnessKey, StringComparison.OrdinalIgnoreCase))
         {
             var percent = (byte)Math.Clamp(value, 0u, 100u);
+
+            // Fast path: skip an extra DDC read when the monitor's range and backend are already cached.
+            if (s_ddcBrightnessCache.TryGetValue(monitorId, out var cached) && cached.Max > cached.Min)
+            {
+                var raw = (uint)Math.Clamp(Math.Round(cached.Min + (cached.Max - cached.Min) * percent / 100.0), cached.Min, cached.Max);
+                if (cached.Backend == BrightnessBackend.DdcHighLevel && SetMonitorBrightness(handle, raw))
+                    return true;
+                if (cached.Backend == BrightnessBackend.DdcVcp && SetVCPFeature(handle, VcpLuminance, raw))
+                    return true;
+                s_ddcBrightnessCache.Remove(monitorId);
+            }
+
             if (GetMonitorBrightness(handle, out var min, out _, out var max) && max > min)
             {
                 var ddcValue = (uint)Math.Clamp(Math.Round(min + (max - min) * percent / 100.0), min, max);
                 if (SetMonitorBrightness(handle, ddcValue))
+                {
+                    s_ddcBrightnessCache[monitorId] = new CachedBrightnessRange(min, max, BrightnessBackend.DdcHighLevel);
                     return true;
+                }
             }
 
             if (GetVCPFeatureAndVCPFeatureReply(handle, VcpLuminance, out _, out _, out var vcpMax) && vcpMax > 0)
             {
                 var vcpValue = (uint)Math.Clamp(Math.Round(vcpMax * percent / 100.0), 0, vcpMax);
                 if (SetVCPFeature(handle, VcpLuminance, vcpValue))
+                {
+                    s_ddcBrightnessCache[monitorId] = new CachedBrightnessRange(0, vcpMax, BrightnessBackend.DdcVcp);
                     return true;
+                }
             }
             return false;
         }
