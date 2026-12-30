@@ -2621,7 +2621,11 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
 
     private int ComputeInitialFlyoutHeight()
     {
-        const int minHeight = 140;
+        // WidBar SDK's FlyoutHostWindow.SetTargetBounds clamps height to at least 240 px
+        // without adjusting Y upward, which pushes shorter flyouts down over the taskbar.
+        // Request at least 240 DIPs (>= 240 px at any >= 100% scale) so WidBar preserves the
+        // anchored bottom edge; dynamic sizing shrinks the window upward to fit content.
+        const int minHeight = 240;
         const int maxHeight = 720;
 
         if (!_hasReadOnce)
@@ -2853,19 +2857,23 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
                                 (monitorInfo.Work.Bottom == monitorInfo.Monitor.Bottom &&
                                  (targetRect.Top + targetRect.Bottom) / 2 < (monitorInfo.Monitor.Top + monitorInfo.Monitor.Bottom) / 2);
 
+                            var anchorEdge = isTopAnchored
+                                ? Math.Max(targetRect.Top, monitorInfo.Work.Top)
+                                : Math.Min(targetRect.Bottom, monitorInfo.Work.Bottom);
                             var edgeGapPx = (int)Math.Round(16 * scale);
                             var maxWindowHeightPx = isTopAnchored
-                                ? Math.Max(1, monitorInfo.Work.Bottom - edgeGapPx - targetRect.Top)
-                                : Math.Max(1, targetRect.Bottom - (monitorInfo.Work.Top + edgeGapPx));
+                                ? Math.Max(1, monitorInfo.Work.Bottom - edgeGapPx - anchorEdge)
+                                : Math.Max(1, anchorEdge - (monitorInfo.Work.Top + edgeGapPx));
                             var minWindowHeightPx = Math.Min(maxWindowHeightPx, (int)Math.Round(96 * scale) + chromePx);
 
                             var desiredContentHeightPx = (int)Math.Ceiling(_desiredContentHeightDip * scale - 0.01);
                             var desiredWindowHeightPx = Math.Clamp(desiredContentHeightPx + chromePx, minWindowHeightPx, maxWindowHeightPx);
+                            var desiredTop = isTopAnchored ? anchorEdge : anchorEdge - desiredWindowHeightPx;
 
-                            if (Math.Abs(desiredWindowHeightPx - wp.Cy) > 1)
+                            if (Math.Abs(desiredWindowHeightPx - wp.Cy) > 1 || desiredTop != targetRect.Top)
                             {
                                 wp.X = targetLeft;
-                                wp.Y = isTopAnchored ? targetRect.Top : targetRect.Bottom - desiredWindowHeightPx;
+                                wp.Y = desiredTop;
                                 wp.Cy = desiredWindowHeightPx;
                                 wp.Flags &= ~FlyoutWindowInterop.SwpNoMove;
                                 Marshal.StructureToPtr(wp, lParam, fDeleteOld: false);
@@ -3124,17 +3132,21 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
                 (monitorInfo.Work.Bottom == monitorInfo.Monitor.Bottom &&
                  (winRect.Top + winRect.Bottom) / 2 < (monitorInfo.Monitor.Top + monitorInfo.Monitor.Bottom) / 2);
 
+            var anchorEdge = isTopAnchored
+                ? Math.Max(winRect.Top, monitorInfo.Work.Top)
+                : Math.Min(winRect.Bottom, monitorInfo.Work.Bottom);
             var edgeGapPx = (int)Math.Round(16 * scale);
             var maxWindowHeightPx = isTopAnchored
-                ? Math.Max(1, monitorInfo.Work.Bottom - edgeGapPx - winRect.Top)
-                : Math.Max(1, winRect.Bottom - (monitorInfo.Work.Top + edgeGapPx));
+                ? Math.Max(1, monitorInfo.Work.Bottom - edgeGapPx - anchorEdge)
+                : Math.Max(1, anchorEdge - (monitorInfo.Work.Top + edgeGapPx));
             var minWindowHeightPx = Math.Min(maxWindowHeightPx, (int)Math.Round(96 * scale) + chromePx);
 
             var desiredContentHeightPx = (int)Math.Ceiling(desiredContentHeightDip * scale - 0.01);
             var needsScroll = desiredContentHeightPx + chromePx > maxWindowHeightPx;
             var desiredWindowHeightPx = Math.Clamp(desiredContentHeightPx + chromePx, minWindowHeightPx, maxWindowHeightPx);
+            var newTop = isTopAnchored ? anchorEdge : anchorEdge - desiredWindowHeightPx;
 
-            if (Math.Abs(desiredWindowHeightPx - currentWindowHeightPx) <= 1)
+            if (Math.Abs(desiredWindowHeightPx - currentWindowHeightPx) <= 1 && newTop == winRect.Top)
             {
                 if (_resizeAnimActive && Math.Abs(_resizeAnimTargetHeight - desiredWindowHeightPx) > 1)
                     StopFlyoutResizeAnimation();
@@ -3149,12 +3161,12 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
                     currentWindowHeightPx,
                     desiredWindowHeightPx,
                     isTopAnchored,
+                    anchorEdge,
                     needsScroll);
                 return;
             }
 
             StopFlyoutResizeAnimation();
-            var newTop = isTopAnchored ? winRect.Top : winRect.Bottom - desiredWindowHeightPx;
             if (!FlyoutWindowInterop.SetWindowPos(
                     hwnd,
                     IntPtr.Zero,
@@ -3196,6 +3208,7 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
         int currentHeightPx,
         int targetHeightPx,
         bool isTopAnchored,
+        int anchorEdge,
         bool needsScroll)
     {
         if (_resizeAnimActive &&
@@ -3211,7 +3224,7 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
         _resizeAnimStartHeight = currentHeightPx;
         _resizeAnimTargetHeight = targetHeightPx;
         _resizeAnimTopAnchored = isTopAnchored;
-        _resizeAnimAnchorEdge = isTopAnchored ? winRect.Top : winRect.Bottom;
+        _resizeAnimAnchorEdge = anchorEdge;
         _resizeAnimDurationMs = Math.Clamp(120.0 + Math.Abs(targetHeightPx - currentHeightPx) * 0.25, 140.0, 220.0);
         _resizeAnimWatch = Stopwatch.StartNew();
 
