@@ -1,10 +1,10 @@
 <#
 .SYNOPSIS
-    Builds, unpacks, registers, and restarts the Display Brightness WidBar widget.
+    Builds, unpacks, registers, and restarts the Display Control WidBar widget.
 .DESCRIPTION
     Stops WidBar before updating the AppX layout so files aren't locked and WidBar's
     crash protection doesn't disable the plugin during deployment. Relaunches WidBar
-    and verifies MonitorBrightness.ExtensionApp starts from the expected layout.
+    and verifies DisplayControl.ExtensionApp starts from the expected layout.
 #>
 [CmdletBinding()]
 param(
@@ -20,10 +20,10 @@ param(
 $ErrorActionPreference = 'Stop'
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
-$wapproj = Join-Path $repoRoot 'MonitorBrightness (Package)\MonitorBrightness (Package).wapproj'
-$layout = Join-Path $repoRoot "MonitorBrightness (Package)\bin\$Platform\$Configuration\AppX"
+$wapproj = Join-Path $repoRoot 'DisplayControl (Package)\DisplayControl (Package).wapproj'
+$layout = Join-Path $repoRoot "DisplayControl (Package)\bin\$Platform\$Configuration\AppX"
 $manifest = Join-Path $layout 'AppxManifest.xml'
-$expectedExe = Join-Path $layout 'MonitorBrightness.ExtensionApp\MonitorBrightness.ExtensionApp.exe'
+$expectedExe = Join-Path $layout 'DisplayControl.ExtensionApp\DisplayControl.ExtensionApp.exe'
 $widbarFamily = '30113AndreaDelBello.WidBar-WidgetTaskbarsystem_2mj5svk4jk01m'
 $widbarAumid = "$widbarFamily!App"
 $widbarLog = Join-Path $env:LOCALAPPDATA "Packages\$widbarFamily\LocalState\Logs\widbar.log"
@@ -57,13 +57,13 @@ function Find-MakeAppx {
 }
 
 function Stop-WidBarAndWidget {
-    $procs = Get-Process -Name 'WidBar', 'MonitorBrightness.ExtensionApp' -ErrorAction SilentlyContinue
+    $procs = Get-Process -Name 'WidBar', 'DisplayControl.ExtensionApp' -ErrorAction SilentlyContinue
     if ($procs) {
         Write-Output "Stopping running processes: $(($procs | ForEach-Object { "$($_.ProcessName)($($_.Id))" }) -join ', ')"
         $procs | Stop-Process -Force -ErrorAction SilentlyContinue
         $deadline = (Get-Date).AddSeconds(10)
         while ((Get-Date) -lt $deadline) {
-            if (-not (Get-Process -Name 'WidBar', 'MonitorBrightness.ExtensionApp' -ErrorAction SilentlyContinue)) {
+            if (-not (Get-Process -Name 'WidBar', 'DisplayControl.ExtensionApp' -ErrorAction SilentlyContinue)) {
                 break
             }
             Start-Sleep -Milliseconds 250
@@ -80,7 +80,7 @@ function Start-WidBarAndVerify {
     $widgetProc = $null
     while ((Get-Date) -lt $deadline) {
         $widbarProc = Get-Process -Name 'WidBar' -ErrorAction SilentlyContinue | Select-Object -First 1
-        $widgetProc = Get-Process -Name 'MonitorBrightness.ExtensionApp' -ErrorAction SilentlyContinue | Select-Object -First 1
+        $widgetProc = Get-Process -Name 'DisplayControl.ExtensionApp' -ErrorAction SilentlyContinue | Select-Object -First 1
         if ($widbarProc -and $widgetProc) {
             break
         }
@@ -100,7 +100,7 @@ function Start-WidBarAndVerify {
             Write-Output '--- widbar.log (tail) ---'
             Get-Content $widbarLog -Tail 25
         }
-        throw "MonitorBrightness.ExtensionApp did not start within ${VerifyTimeoutSeconds}s."
+        throw "DisplayControl.ExtensionApp did not start within ${VerifyTimeoutSeconds}s."
     }
 
     $actualPath = $null
@@ -109,7 +109,7 @@ function Start-WidBarAndVerify {
         throw "Widget started from unexpected path:`n  Expected: $expectedExe`n  Actual:   $actualPath"
     }
 
-    Write-Output "Verified: WidBar (pid $($widbarProc.Id)) and MonitorBrightness.ExtensionApp (pid $($widgetProc.Id)) are running."
+    Write-Output "Verified: WidBar (pid $($widbarProc.Id)) and DisplayControl.ExtensionApp (pid $($widgetProc.Id)) are running."
     if ($actualPath) {
         Write-Output "Path: $actualPath"
     }
@@ -129,12 +129,12 @@ if (-not $RestartOnly) {
         if ($LASTEXITCODE -ne 0) { throw "Build failed with exit code $LASTEXITCODE." }
     }
 
-    $msix = Get-ChildItem (Join-Path $repoRoot 'MonitorBrightness (Package)\AppPackages') -Filter "*_${Platform}.msix" -Recurse -ErrorAction SilentlyContinue |
+    $msix = Get-ChildItem (Join-Path $repoRoot 'DisplayControl (Package)\AppPackages') -Filter "*_${Platform}.msix" -Recurse -ErrorAction SilentlyContinue |
         Sort-Object LastWriteTime -Descending |
         Select-Object -First 1 -ExpandProperty FullName
 
     if (-not $msix) {
-        throw "No *_${Platform}.msix found under MonitorBrightness (Package)\AppPackages. Run without -SkipBuild first."
+        throw "No *_${Platform}.msix found under DisplayControl (Package)\AppPackages. Run without -SkipBuild first."
     }
 
     $makeappx = Find-MakeAppx
@@ -147,7 +147,7 @@ if (-not $RestartOnly) {
     & $makeappx unpack /p $msix /d $layout /o
     if ($LASTEXITCODE -ne 0) { throw "MakeAppx unpack failed with exit code $LASTEXITCODE." }
 
-    $existing = Get-AppxPackage -Name 'MonitorBrightness.Widget' -ErrorAction SilentlyContinue
+    $existing = Get-AppxPackage -Name 'DisplayControl.Widget' -ErrorAction SilentlyContinue
     $existingLocation = if ($existing -and $existing.InstallLocation) { $existing.InstallLocation.TrimEnd('\') } else { '' }
     if ($existing -and ($existingLocation -ine $layout.TrimEnd('\'))) {
         $displayLocation = if ($existingLocation) { $existingLocation } else { '(missing)' }

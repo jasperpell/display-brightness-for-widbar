@@ -9,12 +9,12 @@
 
   <!-- Update Publisher to match your signing certificate / Store identity. -->
   <Identity
-    Name="MonitorBrightness.Widget"
+    Name="DisplayControl.Widget"
     Publisher="CN=Developer"
     Version="1.0.0.0" />
 
   <Properties>
-    <DisplayName>Display Brightness</DisplayName>
+    <DisplayName>Display Control</DisplayName>
     <PublisherDisplayName>Developer</PublisherDisplayName>
     <Logo>Images\StoreLogo.png</Logo>
   </Properties>
@@ -33,8 +33,8 @@
       Executable="$targetnametoken$.exe"
       EntryPoint="$targetentrypoint$">
       <uap:VisualElements
-        DisplayName="Display Brightness"
-        Description="See and adjust brightness on every display."
+        DisplayName="Display Control"
+        Description="See and adjust brightness and controls on every display."
         BackgroundColor="transparent" Square150x150Logo="Images\MediumTile.png" Square44x44Logo="Images\AppIcon.png">
         <uap:DefaultTile Square71x71Logo="Images\SmallTile.png" Wide310x150Logo="Images\WideTile.png" Square310x310Logo="Images\LargeTile.png"/>
         <uap:SplashScreen Image="Images\SplashScreen.png"/>
@@ -46,10 +46,10 @@
             Name="com.widbar.widget"
             Id="widget"
             PublicFolder="Public"
-            DisplayName="Display Brightness"
-            Description="See and adjust brightness on every display.">
+            DisplayName="Display Control"
+            Description="See and adjust brightness and controls on every display.">
             <uap3:Properties>
-              <WidBarPluginId>com.codex.monitorbrightness</WidBarPluginId>
+              <WidBarPluginId>com.codex.displaycontrol</WidBarPluginId>
               <WidBarSdkVersion>2</WidBarSdkVersion>
             </uap3:Properties>
           </uap3:AppExtension>

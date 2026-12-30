@@ -2,7 +2,7 @@ using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using WinRT;
 
-namespace MonitorBrightness.ExtensionApp;
+namespace DisplayControl.ExtensionApp;
 
 public static class Program
 {

@@ -1,6 +1,6 @@
 using System.Globalization;
 
-namespace MonitorBrightness.ExtensionApp;
+namespace DisplayControl.ExtensionApp;
 
 internal enum DisplayControlKind
 {

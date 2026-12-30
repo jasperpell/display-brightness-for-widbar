@@ -17,11 +17,11 @@ using Microsoft.UI.Xaml.Media.Animation;
 using WidBar.SDK;
 using Windows.UI.ViewManagement;
 
-namespace MonitorBrightness.ExtensionApp;
+namespace DisplayControl.ExtensionApp;
 
 public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IWidgetFlyoutLifecycle
 {
-    private readonly MonitorBrightnessService _service = new();
+    private readonly DisplayControlService _service = new();
     private readonly UISettings _uiSettings = new();
     private readonly ObservableCollection<MonitorState> _monitors = [];
     private readonly Dictionary<string, MonitorRowElements> _rows = new(StringComparer.OrdinalIgnoreCase);
@@ -46,7 +46,6 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
     private FlyoutWindowInterop.SubclassProc? _flyoutSubclassProc;
     private double _desiredContentHeightDip;
     private StackPanel? _monitorList;
-    private TextBlock? _connectedCountText;
     private ToggleButton? _linkButton;
     private TextBlock? _statusText;
     private StackPanel? _sharedPanel;
@@ -88,8 +87,8 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
     private DateTimeOffset _lastUserChangeUtc = DateTimeOffset.MinValue;
     private int _changeGeneration;
 
-    public override string Id => "com.codex.monitorbrightness";
-    public override string Name => "Display Brightness";
+    public override string Id => "com.codex.displaycontrol";
+    public override string Name => "Display Control";
     public override int PreviewLogicalWidth => ComputePreviewWidth();
     public override int FlyoutWidth => 390;
     public override int FlyoutHeight => ComputeInitialFlyoutHeight();
@@ -228,6 +227,7 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
 
     private sealed class ExtraControlElements
     {
+        public FontIcon? Icon { get; init; }
         public TextBlock? ValueText { get; init; }
         public Slider? Slider { get; init; }
         public ToggleSwitch? Toggle { get; init; }
@@ -333,18 +333,20 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
 
     public override UIElement? CreateFlyoutContent()
     {
-        _monitorList = new StackPanel { Spacing = 8 };
+        _monitorList = new StackPanel { Spacing = 10 };
         _statusText = CreateThemedTextBlock("CaptionTextBlockStyle", "TextFillColorSecondaryBrush");
         _statusText.TextWrapping = TextWrapping.Wrap;
+        _statusText.Margin = new Thickness(2, 0, 2, 0);
         _statusText.Visibility = Visibility.Collapsed;
 
-        _sharedValueText = CreateThemedTextBlock("CaptionTextBlockStyle", "TextFillColorSecondaryBrush");
+        _sharedValueText = CreateThemedTextBlock("BodyTextBlockStyle", "TextFillColorPrimaryBrush");
         _sharedValueText.TextWrapping = TextWrapping.NoWrap;
         _sharedValueText.VerticalAlignment = VerticalAlignment.Center;
         Typography.SetNumeralAlignment(_sharedValueText, FontNumeralAlignment.Tabular);
 
         _sharedHintText = CreateThemedTextBlock("CaptionTextBlockStyle", "TextFillColorSecondaryBrush");
         _sharedHintText.TextWrapping = TextWrapping.Wrap;
+        _sharedHintText.Margin = new Thickness(0, 0, 0, 6);
         _sharedHintText.Visibility = Visibility.Collapsed;
 
         _sharedSlider = new NoWheelSlider
@@ -363,17 +365,23 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
         sharedLabel.TextWrapping = TextWrapping.NoWrap;
         sharedLabel.VerticalAlignment = VerticalAlignment.Center;
 
-        _sharedPanel = new StackPanel
+        var sharedContent = new StackPanel
         {
             Spacing = 0,
-            Visibility = Visibility.Collapsed,
             Children = { sharedLabel, CreateSliderRow(_sharedSlider, _sharedValueText), _sharedHintText },
+        };
+        var sharedCard = CreateDisplayCard(sharedContent, endsWithSlider: true);
+        sharedCard.Visibility = Visibility.Collapsed;
+        _sharedPanel = new StackPanel
+        {
+            Visibility = Visibility.Collapsed,
+            Children = { sharedCard },
         };
 
         var body = new StackPanel
         {
-            Spacing = 8,
-            Margin = new Thickness(20, 0, 20, 4),
+            Spacing = 10,
+            Margin = new Thickness(16, 0, 16, 12),
             VerticalAlignment = VerticalAlignment.Top,
         };
         body.Children.Add(_sharedPanel);
@@ -388,11 +396,7 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
         };
         Grid.SetRow(scroll, 1);
 
-        _connectedCountText = CreateThemedTextBlock("CaptionTextBlockStyle", "TextFillColorSecondaryBrush");
-        _connectedCountText.Text = FormatConnectedCount();
-        _connectedCountText.TextWrapping = TextWrapping.NoWrap;
-
-        var title = CreateThemedTextBlock("SubtitleTextBlockStyle");
+        var title = CreateThemedTextBlock("BodyLargeTextBlockStyle");
         title.Text = Name;
         title.TextWrapping = TextWrapping.NoWrap;
         title.TextTrimming = TextTrimming.CharacterEllipsis;
@@ -402,12 +406,13 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
         var header = new StackPanel
         {
             Spacing = 0,
-            Margin = new Thickness(20, 12, 76, 12),
-            Children = { title, _connectedCountText },
+            Margin = new Thickness(16, 9, 76, 12),
+            VerticalAlignment = VerticalAlignment.Top,
+            Children = { title },
         };
 
         // Keep the link button in the header container ahead of scroll so Tab and reading order match visual layout.
-        var headerRow = new Grid();
+        var headerRow = new Grid { MinHeight = 45 };
         headerRow.Children.Add(header);
         headerRow.Children.Add(_linkButton);
 
@@ -794,7 +799,7 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
             {
                 if (task.IsFaulted || task.IsCanceled)
                 {
-                    Trace.WriteLine($"[MonitorBrightness] Settings capability probe failed: {task.Exception?.GetBaseException().Message}");
+                    Trace.WriteLine($"[DisplayControl] Settings capability probe failed: {task.Exception?.GetBaseException().Message}");
                     return;
                 }
 
@@ -1172,7 +1177,7 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
         }
         catch (Exception ex)
         {
-            Trace.WriteLine($"[MonitorBrightness] Poll failed: {ex.Message}");
+            Trace.WriteLine($"[DisplayControl] Poll failed: {ex.Message}");
         }
     }
 
@@ -1190,7 +1195,7 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
         }
         catch (Exception ex)
         {
-            Trace.WriteLine($"[MonitorBrightness] Settle refresh failed: {ex.Message}");
+            Trace.WriteLine($"[DisplayControl] Settle refresh failed: {ex.Message}");
         }
     }
 
@@ -1223,10 +1228,10 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
         }
         catch (Exception ex)
         {
-            Trace.WriteLine($"[MonitorBrightness] Refresh failed: {ex.Message}");
+            Trace.WriteLine($"[DisplayControl] Refresh failed: {ex.Message}");
             if (_statusText is not null)
             {
-                _statusText.Text = $"Could not read display brightness: {ex.Message}";
+                _statusText.Text = $"Could not read display controls: {ex.Message}";
                 _statusText.Visibility = Visibility.Visible;
                 UpdateFlyoutBodyBottomMargin();
                 ScheduleFlyoutResize();
@@ -1275,8 +1280,6 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
         {
             UpdateMonitorRowsInPlace();
         }
-        if (_connectedCountText is not null)
-            _connectedCountText.Text = FormatConnectedCount();
         UpdateLinkButtonState();
         UpdateSharedPanel();
         UpdateStatus();
@@ -1292,10 +1295,16 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
         var icon = CreateSymbolIcon("\uE71B", 13);
         AutomationProperties.SetAccessibilityView(icon, Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw);
 
-        // Match WidBar SDK's FlyoutHostWindow settings button geometry and default Fluent styling.
+        // Match WidBar SDK's FlyoutHostWindow settings button geometry (25x25 square) and default Fluent styling.
         var button = new ToggleButton
         {
-            Padding = new Thickness(6),
+            Width = 25,
+            Height = 25,
+            MinWidth = 0,
+            MinHeight = 0,
+            Padding = new Thickness(0),
+            HorizontalContentAlignment = HorizontalAlignment.Center,
+            VerticalContentAlignment = VerticalAlignment.Center,
             CornerRadius = new CornerRadius(6),
             BorderThickness = new Thickness(0),
             HorizontalAlignment = HorizontalAlignment.Right,
@@ -1365,8 +1374,8 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
                     continue;
 
                 renderedCount++;
-                // Slider already carries 14px built-in top/bottom margin around its 4px track.
-                var row = new StackPanel { Spacing = 2 };
+                // Slider already carries built-in top/bottom padding around its 4px track.
+                var row = new StackPanel { Spacing = 0 };
                 var heading = new Grid();
                 heading.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
                 heading.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -1383,7 +1392,9 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
                 TextBlock? value = null;
                 if (showBrightness || showUnsupported)
                 {
-                    value = CreateThemedTextBlock("CaptionTextBlockStyle", "TextFillColorSecondaryBrush");
+                    value = showBrightness
+                        ? CreateThemedTextBlock("BodyTextBlockStyle", "TextFillColorPrimaryBrush")
+                        : CreateThemedTextBlock("CaptionTextBlockStyle", "TextFillColorSecondaryBrush");
                     value.Text = FormatMonitorValue(monitor);
                     value.TextWrapping = TextWrapping.NoWrap;
                     value.VerticalAlignment = VerticalAlignment.Center;
@@ -1399,6 +1410,7 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
                 row.Children.Add(heading);
 
                 Slider? slider = null;
+                var endsWithSlider = false;
                 if (showBrightness)
                 {
                     slider = new NoWheelSlider
@@ -1414,6 +1426,7 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
                     var capturedMonitor = monitor;
                     slider.ValueChanged += (_, args) => OnIndividualSliderChanged(capturedMonitor, args.NewValue);
                     row.Children.Add(CreateSliderRow(slider, value!));
+                    endsWithSlider = true;
                 }
 
                 var elements = new MonitorRowElements
@@ -1425,12 +1438,21 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
 
                 foreach (var feature in extraFeatures)
                 {
-                    row.Children.Add(CreateExtraFeatureControl(monitor, feature, out var extraElements));
+                    var control = CreateExtraFeatureControl(monitor, feature, out var extraElements);
+                    if (control is FrameworkElement fe &&
+                        endsWithSlider &&
+                        feature.Definition.Kind == DisplayControlKind.Slider &&
+                        string.Equals(feature.Definition.Key, DisplayFeatureCatalog.VolumeKey, StringComparison.OrdinalIgnoreCase))
+                    {
+                        fe.Margin = new Thickness(0, -4, 0, 0);
+                    }
+                    row.Children.Add(control);
                     elements.ExtraControls[feature.Definition.Key] = extraElements;
+                    endsWithSlider = feature.Definition.Kind == DisplayControlKind.Slider;
                 }
 
                 _rows[monitor.Id] = elements;
-                _monitorList.Children.Add(row);
+                _monitorList.Children.Add(CreateDisplayCard(row, endsWithSlider));
             }
 
             if (renderedCount == 0 && !hasSharedBrightness)
@@ -1463,7 +1485,7 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
         {
             var hideLabel = string.Equals(def.Key, DisplayFeatureCatalog.VolumeKey, StringComparison.OrdinalIgnoreCase);
 
-            var valueText = CreateThemedTextBlock("CaptionTextBlockStyle", "TextFillColorSecondaryBrush");
+            var valueText = CreateThemedTextBlock("BodyTextBlockStyle", "TextFillColorPrimaryBrush");
             valueText.Text = feature.FormatDisplayValue();
             valueText.TextWrapping = TextWrapping.NoWrap;
             valueText.VerticalAlignment = VerticalAlignment.Center;
@@ -1486,17 +1508,20 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
             var capturedFeature = feature;
             slider.ValueChanged += (_, args) => OnFeatureSliderChanged(capturedMonitor, capturedFeature, args.NewValue);
 
-            elements = new ExtraControlElements { ValueText = valueText, Slider = slider };
+            var glyph = GetFeatureGlyph(feature);
+            var sliderRow = CreateSliderRow(slider, valueText, glyph, out var icon);
+            ApplyFeatureIconAlignment(icon, glyph);
+            elements = new ExtraControlElements { Icon = icon, ValueText = valueText, Slider = slider };
             if (hideLabel)
-                return CreateSliderRow(slider, valueText, def.Glyph);
+                return sliderRow;
 
             var label = CreateThemedTextBlock("CaptionTextBlockStyle", "TextFillColorSecondaryBrush");
             label.Text = def.Label;
             label.TextWrapping = TextWrapping.NoWrap;
             label.VerticalAlignment = VerticalAlignment.Center;
-            label.Margin = new Thickness(0, 2, 0, 0);
+            label.Margin = new Thickness(0, 4, 0, 0);
 
-            return new StackPanel { Spacing = 0, Children = { label, CreateSliderRow(slider, valueText, def.Glyph) } };
+            return new StackPanel { Spacing = 0, Children = { label, sliderRow } };
         }
 
         if (def.Kind == DisplayControlKind.Toggle)
@@ -1617,6 +1642,12 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
                     var feature = monitor.GetFeature(key);
                     if (feature is null) continue;
 
+                    if (extra.Icon is not null)
+                    {
+                        var glyph = GetFeatureGlyph(feature);
+                        extra.Icon.Glyph = glyph;
+                        ApplyFeatureIconAlignment(extra.Icon, glyph);
+                    }
                     if (extra.ValueText is not null)
                         extra.ValueText.Text = feature.FormatDisplayValue();
                     if (extra.Slider is not null)
@@ -1668,6 +1699,8 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
             return;
         }
 
+        if (_sharedPanel.Children.Count > 0 && _sharedPanel.Children[0] is Border sharedCard)
+            sharedCard.Visibility = Visibility.Visible;
         _sharedPanel.Visibility = Visibility.Visible;
         var allSame = supported.All(m => m.Percent == supported[0].Percent);
         var displayPercent = GetLinkedDisplayPercent(supported);
@@ -1708,10 +1741,16 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
         feature.CurrentValue = requested;
         feature.HasValue = true;
         if (_rows.TryGetValue(monitor.Id, out var row) &&
-            row.ExtraControls.TryGetValue(feature.Definition.Key, out var extra) &&
-            extra.ValueText is not null)
+            row.ExtraControls.TryGetValue(feature.Definition.Key, out var extra))
         {
-            extra.ValueText.Text = feature.FormatDisplayValue();
+            if (extra.ValueText is not null)
+                extra.ValueText.Text = feature.FormatDisplayValue();
+            if (extra.Icon is not null)
+            {
+                var glyph = GetFeatureGlyph(feature);
+                extra.Icon.Glyph = glyph;
+                ApplyFeatureIconAlignment(extra.Icon, glyph);
+            }
         }
 
         QueueFeatureWrite(monitor.Id, feature.Definition.Key, requested);
@@ -1826,7 +1865,7 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
             }
             catch (Exception ex)
             {
-                Trace.WriteLine($"[MonitorBrightness] Write failed: {ex.Message}");
+                Trace.WriteLine($"[DisplayControl] Write failed: {ex.Message}");
                 results = batch.Keys.Select(k => (k.FeatureKey, false)).ToArray();
             }
 
@@ -1856,8 +1895,6 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
                 await Task.Delay(35);
         }
     }
-
-    private string FormatConnectedCount() => $"Connected: {_monitors.Count}";
 
     private static string FormatMonitorValue(MonitorState monitor) =>
         monitor.Supported ? $"{monitor.Percent}%" : "Unsupported";
@@ -1928,15 +1965,72 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
         return Math.Sign(delta) * steps * 2;
     }
 
-    private static UIElement CreateSliderRow(Slider slider, TextBlock valueText, string glyph = "\uE706")
+    private static string GetFeatureGlyph(DisplayFeatureState feature)
     {
-        var icon = CreateSymbolIcon(glyph, 16, "TextFillColorSecondaryBrush");
+        if (!string.Equals(feature.Definition.Key, DisplayFeatureCatalog.VolumeKey, StringComparison.OrdinalIgnoreCase))
+            return feature.Definition.Glyph;
+        if (!feature.HasValue || feature.MaxValue <= feature.MinValue)
+            return feature.Definition.Glyph;
+
+        return feature.ToPercent() switch
+        {
+            0 => "\uE74F",
+            <= 33 => "\uE993",
+            <= 66 => "\uE994",
+            _ => "\uE995",
+        };
+    }
+
+    private static void ApplyFeatureIconAlignment(FontIcon icon, string glyph)
+    {
+        // Segoe Fluent Icons volume glyphs (\uE992-\uE995, \uE74F) are left-anchored inside a 16px em-box.
+        // Translate them optically so each icon centers directly under the 16px sun glyph without moving the slider track.
+        var offsetX = glyph switch
+        {
+            "\uE992" => 4.5,
+            "\uE993" => 3.0,
+            "\uE994" => 1.5,
+            "\uE74F" => 0.5,
+            _ => 0.0,
+        };
+        if (offsetX == 0.0)
+        {
+            icon.RenderTransform = null;
+        }
+        else if (icon.RenderTransform is TranslateTransform transform)
+        {
+            transform.X = offsetX;
+        }
+        else
+        {
+            icon.RenderTransform = new TranslateTransform { X = offsetX };
+        }
+    }
+
+    private static Border CreateDisplayCard(UIElement content, bool endsWithSlider)
+    {
+        var bottomPadding = endsWithSlider ? 6 : 12;
+        var card = (Border)XamlReader.Load(
+            "<Border xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\" " +
+            "Background=\"{ThemeResource CardBackgroundFillColorDefaultBrush}\" " +
+            "BorderBrush=\"{ThemeResource CardStrokeColorDefaultBrush}\" " +
+            $"BorderThickness=\"1\" CornerRadius=\"6\" Padding=\"14,10,14,{bottomPadding}\" />");
+        card.Child = content;
+        return card;
+    }
+
+    private static UIElement CreateSliderRow(Slider slider, TextBlock valueText, string glyph = "\uE706") =>
+        CreateSliderRow(slider, valueText, glyph, out _);
+
+    private static UIElement CreateSliderRow(Slider slider, TextBlock valueText, string glyph, out FontIcon icon)
+    {
+        icon = CreateSymbolIcon(glyph, 16, "TextFillColorSecondaryBrush");
         icon.VerticalAlignment = VerticalAlignment.Center;
         AutomationProperties.SetAccessibilityView(icon, Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw);
 
         slider.VerticalAlignment = VerticalAlignment.Center;
         valueText.VerticalAlignment = VerticalAlignment.Center;
-        valueText.MinWidth = 36;
+        valueText.MinWidth = 40;
         valueText.TextAlignment = TextAlignment.Right;
 
         var grid = new Grid { ColumnSpacing = 8 };
@@ -2088,7 +2182,7 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
         if (_previewRoot is null) return;
         if (_monitors.Count == 0)
         {
-            ToolTipService.SetToolTip(_previewRoot, "Display Brightness");
+            ToolTipService.SetToolTip(_previewRoot, "Display Control");
             return;
         }
         var lines = _monitors.Select(m =>
@@ -2129,8 +2223,7 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
 
     private int ComputeInitialFlyoutHeight()
     {
-        const int headerHeight = 68;
-        const int minHeight = 160;
+        const int minHeight = 140;
         const int maxHeight = 720;
 
         if (!_hasReadOnce)
@@ -2139,16 +2232,14 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
         if (_monitors.Count == 0)
             return minHeight;
 
-        var total = (double)headerHeight;
         var hasSharedBrightness = _settings.LinkMonitors && GetBrightnessEnabledMonitors().Length > 0;
-        var endsWithSlider = false;
+        var total = 45.0;
 
         if (hasSharedBrightness)
         {
             var supported = GetBrightnessEnabledMonitors();
             var allSame = supported.All(m => m.Percent == supported[0].Percent);
-            total += 50 + (allSame ? 0 : 32);
-            endsWithSlider = allSame;
+            total += 68 + (allSame ? 0 : 34);
         }
 
         var rowHeights = new List<double>();
@@ -2163,7 +2254,8 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
             if (!showBrightness && extraFeatures.Length == 0 && !showUnsupported)
                 continue;
 
-            var rowHeight = 20.0;
+            var rowHeight = 38.0; // card top/bottom padding + display heading
+            var endsWithSlider = false;
             if (showBrightness)
             {
                 rowHeight += 32.0;
@@ -2178,8 +2270,8 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
             {
                 rowHeight += feature.Definition.Kind switch
                 {
-                    DisplayControlKind.Slider when string.Equals(feature.Definition.Key, DisplayFeatureCatalog.VolumeKey, StringComparison.OrdinalIgnoreCase) => 32.0,
-                    DisplayControlKind.Slider => 50.0,
+                    DisplayControlKind.Slider when string.Equals(feature.Definition.Key, DisplayFeatureCatalog.VolumeKey, StringComparison.OrdinalIgnoreCase) => endsWithSlider ? 28.0 : 32.0,
+                    DisplayControlKind.Slider => 52.0,
                     DisplayControlKind.Toggle => 34.0,
                     DisplayControlKind.Choice => 38.0,
                     _ => 36.0,
@@ -2187,28 +2279,27 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
                 endsWithSlider = feature.Definition.Kind == DisplayControlKind.Slider;
             }
 
+            if (!endsWithSlider)
+                rowHeight += 6.0;
+
             rowHeights.Add(rowHeight);
         }
 
         if (rowHeights.Count > 0)
         {
             if (hasSharedBrightness)
-                total += 8;
-            total += rowHeights.Sum() + (rowHeights.Count - 1) * 8;
+                total += 10;
+            total += rowHeights.Sum() + (rowHeights.Count - 1) * 10;
         }
         else if (!hasSharedBrightness)
         {
             total += 40;
-            endsWithSlider = false;
         }
 
         if (_monitors.Any(m => !m.Supported && m.Features.Count == 0))
-        {
             total += 32;
-            endsWithSlider = false;
-        }
 
-        total += endsWithSlider ? 4 : 16;
+        total += 12;
         return Math.Clamp((int)Math.Ceiling(total), minHeight, maxHeight);
     }
 
@@ -2216,51 +2307,9 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
     {
         if (_flyoutBody is null) return;
 
-        double targetBottom;
-        if (_statusText is { Visibility: Visibility.Visible })
-        {
-            targetBottom = 16.0;
-        }
-        else if (_monitorList is { Visibility: Visibility.Visible } && _rows.Count > 0)
-        {
-            var lastMonitor = _monitors.LastOrDefault(m => _rows.ContainsKey(m.Id));
-            if (lastMonitor is null)
-            {
-                targetBottom = 16.0;
-            }
-            else
-            {
-                var lastExtra = GetEnabledExtraFeatures(lastMonitor).LastOrDefault();
-                if (lastExtra is not null)
-                {
-                    targetBottom = lastExtra.Definition.Kind switch
-                    {
-                        DisplayControlKind.Slider => 4.0,
-                        DisplayControlKind.Toggle => 12.0,
-                        _ => 16.0,
-                    };
-                }
-                else
-                {
-                    var endsWithBrightnessSlider =
-                        !_settings.LinkMonitors &&
-                        lastMonitor.Supported &&
-                        _settings.IsControlEnabled(lastMonitor.Id, DisplayFeatureCatalog.BrightnessKey, true);
-                    targetBottom = endsWithBrightnessSlider ? 4.0 : 16.0;
-                }
-            }
-        }
-        else if (_sharedPanel is { Visibility: Visibility.Visible })
-        {
-            targetBottom = _sharedHintText is { Visibility: Visibility.Visible } ? 16.0 : 4.0;
-        }
-        else
-        {
-            targetBottom = 16.0;
-        }
-
+        const double targetBottom = 12.0;
         if (Math.Abs(_flyoutBody.Margin.Bottom - targetBottom) > 0.1)
-            _flyoutBody.Margin = new Thickness(20, 0, 20, targetBottom);
+            _flyoutBody.Margin = new Thickness(16, 0, 16, targetBottom);
     }
 
     private void AttachFlyoutWindowHooks()
@@ -2709,12 +2758,12 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
                     desiredWindowHeightPx,
                     FlyoutWindowInterop.SwpNoZOrder | FlyoutWindowInterop.SwpNoActivate | FlyoutWindowInterop.SwpNoOwnerZOrder))
             {
-                Trace.WriteLine($"[MonitorBrightness] SetWindowPos failed: error={Marshal.GetLastWin32Error()}");
+                Trace.WriteLine($"[DisplayControl] SetWindowPos failed: error={Marshal.GetLastWin32Error()}");
                 return;
             }
 
             Trace.WriteLine(
-                $"[MonitorBrightness] Flyout resized: content={desiredContentHeightDip:0.#}dip " +
+                $"[DisplayControl] Flyout resized: content={desiredContentHeightDip:0.#}dip " +
                 $"window={currentWindowHeightPx}px->{desiredWindowHeightPx}px chrome={chromePx}px scale={scale:0.##}");
         }
         finally
@@ -3042,7 +3091,7 @@ internal sealed class MonitorState(
                     : string.Empty;
 }
 
-internal sealed class MonitorBrightnessService : IDisposable
+internal sealed class DisplayControlService : IDisposable
 {
     private const uint EddGetDeviceInterfaceName = 0x00000001;
     private const uint QdcOnlyActivePaths = 0x00000002;
@@ -3346,7 +3395,7 @@ internal sealed class MonitorBrightnessService : IDisposable
         }
         catch (Exception ex)
         {
-            Trace.WriteLine($"[MonitorBrightness] QueryDisplayConfig failed: {ex.Message}");
+            Trace.WriteLine($"[DisplayControl] QueryDisplayConfig failed: {ex.Message}");
         }
         return map;
     }
@@ -3470,7 +3519,7 @@ internal sealed class MonitorBrightnessService : IDisposable
         }
         catch (Exception ex)
         {
-            Trace.WriteLine($"[MonitorBrightness] WmiSetBrightness failed for {monitor.InstanceName}: {ex.Message}");
+            Trace.WriteLine($"[DisplayControl] WmiSetBrightness failed for {monitor.InstanceName}: {ex.Message}");
             return false;
         }
     }
@@ -3625,7 +3674,7 @@ internal sealed class MonitorBrightnessService : IDisposable
         }
         catch (Exception ex)
         {
-            Trace.WriteLine($"[MonitorBrightness] Capabilities read failed: {ex.Message}");
+            Trace.WriteLine($"[DisplayControl] Capabilities read failed: {ex.Message}");
         }
 
         if (GetMonitorCapabilities(handle, out var caps, out _) && caps != 0)

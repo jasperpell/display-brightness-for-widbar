@@ -13,12 +13,12 @@ Options:
 - `-RestartOnly` — stop and relaunch WidBar, then verify the widget process restarts.
 
 ### Why stop WidBar first?
-Never run `Remove-AppxPackage` or unpack over `MonitorBrightness (Package)\bin\x64\Release\AppX` while WidBar is running. WidBar hits `FileNotFoundException` / `Pipe disconnected` and can trip its 3-strike crash protection, disabling `com.codex.monitorbrightness` until re-enabled. `scripts/deploy.ps1` stops WidBar cleanly first, updates/registers the layout, relaunches WidBar via `shell:AppsFolder`, and verifies `MonitorBrightness.ExtensionApp` is running from the expected `AppX` path.
+Never run `Remove-AppxPackage` or unpack over `DisplayControl (Package)\bin\x64\Release\AppX` while WidBar is running. WidBar hits `FileNotFoundException` / `Pipe disconnected` and can trip its 3-strike crash protection, disabling `com.codex.displaycontrol` until re-enabled. `scripts/deploy.ps1` stops WidBar cleanly first, updates/registers the layout, relaunches WidBar via `shell:AppsFolder`, and verifies `DisplayControl.ExtensionApp` is running from the expected `AppX` path.
 
 ## Build & Toolchain Notes
 
 - Target framework is `net9.0-windows10.0.19041.0` so VS 2022 (`17.14`+) builds cleanly without `NETSDK1045`.
-- Always run MSBuild `-t:Restore` and `-t:Build -p:AppxBundle=Never` as **separate** invocations on `MonitorBrightness (Package)\MonitorBrightness (Package).wapproj`.
+- Always run MSBuild `-t:Restore` and `-t:Build -p:AppxBundle=Never` as **separate** invocations on `DisplayControl (Package)\DisplayControl (Package).wapproj`.
 - Use `Release|x64` (matches already-installed `Microsoft.VCLibs.140.00` and `Microsoft.WindowsAppRuntime.2` frameworks).
 - `MSBuild.exe` and `makeappx.exe` are usually not on default `PATH`; `scripts/deploy.ps1` locates them via `vswhere.exe` and `Windows Kits\10\bin\*\x64`.
 
@@ -31,4 +31,4 @@ Never run `Remove-AppxPackage` or unpack over `MonitorBrightness (Package)\bin\x
 ## Runtime Logs
 
 - WidBar host log: `%LOCALAPPDATA%\Packages\30113AndreaDelBello.WidBar-WidgetTaskbarsystem_2mj5svk4jk01m\LocalState\Logs\widbar.log`
-- Widget SDK log: `%LOCALAPPDATA%\Packages\MonitorBrightness.Widget_1b7q5sa4bwdpa\LocalState\Logs\`
+- Widget SDK log: `%LOCALAPPDATA%\Packages\DisplayControl.Widget_1b7q5sa4bwdpa\LocalState\Logs\`

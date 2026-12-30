@@ -1,4 +1,4 @@
-# Display Brightness
+# Display Control
 
 A WidBar widget for reading and adjusting brightness on connected displays.
 
@@ -15,7 +15,7 @@ A WidBar widget for reading and adjusting brightness on connected displays.
 
 The project uses the WidBar SDK, WinUI 3, and targets `net9.0-windows10.0.19041.0` so it builds cleanly with Visual Studio 2022 (`17.14`+). Install the **WinUI application development** workload and the **MSIX Packaging Tools** component.
 
-To restore, build, unpack, register, and cleanly restart WidBar + the widget (verifying `MonitorBrightness.ExtensionApp` starts from the new layout):
+To restore, build, unpack, register, and cleanly restart WidBar + the widget (verifying `DisplayControl.ExtensionApp` starts from the new layout):
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts/deploy.ps1
@@ -24,16 +24,16 @@ powershell -ExecutionPolicy Bypass -File scripts/deploy.ps1
 Manual steps (stop WidBar first so updating `AppX` doesn't trip WidBar's crash protection):
 
 ```powershell
-$wapproj = "MonitorBrightness (Package)\MonitorBrightness (Package).wapproj"
+$wapproj = "DisplayControl (Package)\DisplayControl (Package).wapproj"
 msbuild $wapproj -t:Restore -p:Configuration=Release -p:Platform=x64
 msbuild $wapproj -t:Build -p:Configuration=Release -p:Platform=x64 -p:AppxBundle=Never
 
-$msix = "MonitorBrightness (Package)\AppPackages\MonitorBrightness (Package)_1.0.0.0_x64_Test\MonitorBrightness (Package)_1.0.0.0_x64.msix"
-$layout = "MonitorBrightness (Package)\bin\x64\Release\AppX"
+$msix = "DisplayControl (Package)\AppPackages\DisplayControl (Package)_1.0.0.0_x64_Test\DisplayControl (Package)_1.0.0.0_x64.msix"
+$layout = "DisplayControl (Package)\bin\x64\Release\AppX"
 MakeAppx.exe unpack /p $msix /d $layout /o
 Add-AppxPackage -Register "$layout\AppxManifest.xml" -ForceApplicationShutdown
 ```
 
-After registering for the first time, open WidBar's **Layout** page and drag **Display Brightness** onto the taskbar. On subsequent updates, `scripts/deploy.ps1` restarts WidBar automatically (`-RestartOnly` restarts without rebuilding).
+After registering for the first time, open WidBar's **Layout** page and drag **Display Control** onto the taskbar. On subsequent updates, `scripts/deploy.ps1` restarts WidBar automatically (`-RestartOnly` restarts without rebuilding).
 
 The widget requires Windows 10 version 1809 or later. Brightness APIs vary by monitor and connection; unsupported displays stay visible in the flyout.
