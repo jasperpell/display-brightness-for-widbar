@@ -156,6 +156,19 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
                 EnabledControls.Remove(monitorId);
         }
 
+        public bool HasAnyEnabledExtraControl()
+        {
+            foreach (var map in EnabledControls.Values)
+            {
+                foreach (var (featureKey, enabled) in map)
+                {
+                    if (enabled && !string.Equals(featureKey, DisplayFeatureCatalog.BrightnessKey, StringComparison.OrdinalIgnoreCase))
+                        return true;
+                }
+            }
+            return false;
+        }
+
         public bool ControlsEqual(Settings other)
         {
             if (EnabledControls.Count != other.EnabledControls.Count)
@@ -267,7 +280,7 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
 
         _pollTimer = new DispatcherTimer { Interval = TimeSpan.FromMinutes(2) };
         _pollTimer.Tick += OnPoll;
-        _pollTimer.Start();
+        context.PreviewVisibilityChanged += OnPreviewVisibilityChanged;
 
         _settleTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(900) };
         _settleTimer.Tick += OnSettleTick;
@@ -275,6 +288,7 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
         _systemRefreshTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1500) };
         _systemRefreshTimer.Tick += OnSystemRefreshTick;
 
+        UpdatePollTimerState();
         await RefreshAsync();
     }
 
@@ -1171,6 +1185,7 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
         AdjustFlyoutHeight();
         _isFlyoutOpen = true;
         _pendingOpenResize = false;
+        UpdatePollTimerState();
         if (DateTimeOffset.UtcNow - _lastUserChangeUtc > TimeSpan.FromMilliseconds(800))
             _ = RefreshAsync();
     }
@@ -1183,6 +1198,36 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
         _isFlyoutOpen = false;
         _pendingOpenResize = true;
         _suppressInitialFocus = true;
+        UpdatePollTimerState();
+    }
+
+    private bool ShouldPoll => !_disposed && (_isFlyoutOpen || (Context?.IsPreviewVisible ?? true));
+
+    private void UpdatePollTimerState()
+    {
+        if (_pollTimer is null) return;
+        if (ShouldPoll)
+        {
+            if (!_pollTimer.IsEnabled)
+                _pollTimer.Start();
+        }
+        else if (_pollTimer.IsEnabled)
+        {
+            _pollTimer.Stop();
+        }
+    }
+
+    private void OnPreviewVisibilityChanged(object? sender, bool isVisible)
+    {
+        if (_disposed) return;
+        Trace.WriteLine($"[DisplayControl] PreviewVisibilityChanged: {isVisible}");
+        UpdatePollTimerState();
+        if (isVisible)
+        {
+            UpdatePreview();
+            if (DateTimeOffset.UtcNow - _lastUserChangeUtc > TimeSpan.FromMilliseconds(800))
+                _ = RefreshAsync();
+        }
     }
 
     private void OnFlyoutGettingFocus(UIElement sender, GettingFocusEventArgs args)
@@ -1197,6 +1242,8 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
     public override ValueTask DisposeAsync()
     {
         _disposed = true;
+        if (Context is not null)
+            Context.PreviewVisibilityChanged -= OnPreviewVisibilityChanged;
         _pollTimer?.Stop();
         _pollTimer = null;
         _settleTimer?.Stop();
@@ -1228,7 +1275,7 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
         try
         {
             _systemRefreshTimer?.Stop();
-            if (_disposed) return;
+            if (!ShouldPoll) return;
             if (DateTimeOffset.UtcNow - _lastUserChangeUtc < TimeSpan.FromSeconds(1.5))
                 return;
             await RefreshAsync();
@@ -1323,6 +1370,11 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
     {
         try
         {
+            if (!ShouldPoll)
+            {
+                _pollTimer?.Stop();
+                return;
+            }
             if (DateTimeOffset.UtcNow - _lastUserChangeUtc < TimeSpan.FromSeconds(1.5))
                 return;
             await RefreshAsync();
@@ -1357,6 +1409,7 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
         _refreshing = true;
         var startGeneration = _changeGeneration;
         var settingsSnapshot = _settings.Clone();
+        var probeCaps = settingsSnapshot.HasAnyEnabledExtraControl();
         bool ShouldRead(string monitorId, string featureKey)
         {
             var defaultEnabled = DisplayFeatureCatalog.ByKey.TryGetValue(featureKey, out var def) && def.DefaultEnabled;
@@ -1365,7 +1418,7 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
 
         try
         {
-            var states = await Task.Run(() => _service.ReadAll(ShouldRead, forceProbeCapabilities: false));
+            var states = await Task.Run(() => _service.ReadAll(ShouldRead, forceProbeCapabilities: false, probeCapabilities: probeCaps));
             if (_disposed || startGeneration != _changeGeneration) return;
             if (DateTimeOffset.UtcNow - _lastUserChangeUtc < TimeSpan.FromMilliseconds(500)) return;
 
@@ -2438,9 +2491,12 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
 
     private void UpdatePreview()
     {
+        _settingsPreviewUpdater?.Invoke();
+        if (Context is { IsPreviewVisible: false })
+            return;
+
         SyncPreviewItems();
         UpdatePreviewToolTip();
-        _settingsPreviewUpdater?.Invoke();
 
         var desiredWidth = ComputePreviewWidth();
         if (desiredWidth != _lastPreviewWidth)
@@ -3470,7 +3526,8 @@ internal sealed class DisplayControlService : IDisposable
 
     public IReadOnlyList<MonitorState> ReadAll(
         Func<string, string, bool>? shouldReadFeature = null,
-        bool forceProbeCapabilities = false)
+        bool forceProbeCapabilities = false,
+        bool probeCapabilities = true)
     {
         lock (s_gate)
         {
@@ -3527,7 +3584,7 @@ internal sealed class DisplayControlService : IDisposable
                 }
 
                 s_isWmiDisplayCache[display.Id] = false;
-                var state = ReadDdcDisplay(display, name, isInternal, shouldReadFeature, forceProbeCapabilities);
+                var state = ReadDdcDisplay(display, name, isInternal, shouldReadFeature, forceProbeCapabilities, probeCapabilities);
                 result.Add(state);
             }
 
@@ -3920,7 +3977,8 @@ internal sealed class DisplayControlService : IDisposable
         string name,
         bool isInternal,
         Func<string, string, bool>? shouldReadFeature,
-        bool forceProbeCapabilities)
+        bool forceProbeCapabilities,
+        bool probeCapabilities)
     {
         if (!GetNumberOfPhysicalMonitorsFromHMONITOR(display.MonitorHandle, out var count) || count == 0)
         {
@@ -3938,7 +3996,7 @@ internal sealed class DisplayControlService : IDisposable
             foreach (var physical in physicalMonitors)
             {
                 var hasExisting = s_ddcCapsCache.TryGetValue(display.Id, out var cachedCaps);
-                if (forceProbeCapabilities || !hasExisting || cachedCaps is null)
+                if (forceProbeCapabilities || (probeCapabilities && (!hasExisting || cachedCaps is null)))
                 {
                     var vcpMap = ReadDdcCapabilitiesMap(physical.Handle, out var hasCaps);
                     if (vcpMap.Count > 0 || cachedCaps is null || cachedCaps.VcpFeatures.Count == 0)
@@ -3953,7 +4011,10 @@ internal sealed class DisplayControlService : IDisposable
                 var brightnessSupported = false;
                 var backend = BrightnessBackend.None;
 
-                if (TryReadBrightnessFromPhysical(physical.Handle, out var percent, out var readBackend, out var bMin, out var bMax))
+                var preferredBackend = s_ddcBrightnessCache.TryGetValue(display.Id, out var cachedRange)
+                    ? cachedRange.Backend
+                    : BrightnessBackend.None;
+                if (TryReadBrightnessFromPhysical(physical.Handle, preferredBackend, out var percent, out var readBackend, out var bMin, out var bMax))
                 {
                     brightnessPercent = percent;
                     brightnessSupported = true;
@@ -3973,56 +4034,59 @@ internal sealed class DisplayControlService : IDisposable
                     s_ddcBrightnessCache.Remove(display.Id);
                 }
 
-                var hasCapsTable = cachedCaps.VcpFeatures.Count > 0;
-                foreach (var def in DisplayFeatureCatalog.AllDdcFeatures)
+                if (cachedCaps is not null)
                 {
-                    if (def.Key == DisplayFeatureCatalog.BrightnessKey || def.VcpCode is null)
-                        continue;
-
-                    var vcpCode = def.VcpCode.Value;
-                    IReadOnlyList<uint>? advertisedValues = null;
-                    var advertised = cachedCaps.VcpFeatures.TryGetValue(vcpCode, out advertisedValues);
-
-                    if (!advertised)
+                    var hasCapsTable = cachedCaps.VcpFeatures.Count > 0;
+                    foreach (var def in DisplayFeatureCatalog.AllDdcFeatures)
                     {
-                        // If a display didn't return a VCP capability list, still check high-level contrast.
-                        if (!hasCapsTable && def.Key == DisplayFeatureCatalog.ContrastKey &&
-                            GetMonitorContrast(physical.Handle, out var cMin, out var cCur, out var cMax) && cMax > cMin)
+                        if (def.Key == DisplayFeatureCatalog.BrightnessKey || def.VcpCode is null)
+                            continue;
+
+                        var vcpCode = def.VcpCode.Value;
+                        IReadOnlyList<uint>? advertisedValues = null;
+                        var advertised = cachedCaps.VcpFeatures.TryGetValue(vcpCode, out advertisedValues);
+
+                        if (!advertised)
                         {
-                            features.Add(new DisplayFeatureState
+                            // If a display didn't return a VCP capability list, still check high-level contrast.
+                            if (!hasCapsTable && def.Key == DisplayFeatureCatalog.ContrastKey &&
+                                GetMonitorContrast(physical.Handle, out var cMin, out var cCur, out var cMax) && cMax > cMin)
                             {
-                                Definition = def,
-                                CurrentValue = cCur,
-                                MinValue = cMin,
-                                MaxValue = cMax,
-                                HasValue = true,
-                            });
+                                features.Add(new DisplayFeatureState
+                                {
+                                    Definition = def,
+                                    CurrentValue = cCur,
+                                    MinValue = cMin,
+                                    MaxValue = cMax,
+                                    HasValue = true,
+                                });
+                            }
+                            continue;
                         }
-                        continue;
+
+                        var options = DisplayFeatureCatalog.BuildOptions(def, advertisedValues);
+                        if (def.Kind == DisplayControlKind.Choice && options.Count == 0)
+                            continue;
+
+                        var state = new DisplayFeatureState
+                        {
+                            Definition = def,
+                            MinValue = 0,
+                            MaxValue = 100,
+                            HasValue = false,
+                            Options = options,
+                        };
+
+                        var shouldRead = shouldReadFeature?.Invoke(display.Id, def.Key) ?? false;
+                        if (shouldRead)
+                            PopulateDdcFeatureValue(physical.Handle, state);
+
+                        features.Add(state);
                     }
-
-                    var options = DisplayFeatureCatalog.BuildOptions(def, advertisedValues);
-                    if (def.Kind == DisplayControlKind.Choice && options.Count == 0)
-                        continue;
-
-                    var state = new DisplayFeatureState
-                    {
-                        Definition = def,
-                        MinValue = 0,
-                        MaxValue = 100,
-                        HasValue = false,
-                        Options = options,
-                    };
-
-                    var shouldRead = shouldReadFeature?.Invoke(display.Id, def.Key) ?? false;
-                    if (shouldRead)
-                        PopulateDdcFeatureValue(physical.Handle, state);
-
-                    features.Add(state);
                 }
 
                 features.Sort((a, b) => a.Definition.Order.CompareTo(b.Definition.Order));
-                var hasDdc = cachedCaps.HasDdc || brightnessSupported || features.Count > 0;
+                var hasDdc = (cachedCaps?.HasDdc ?? false) || brightnessSupported || features.Count > 0;
 
                 if (hasDdc || features.Count > 0)
                 {
@@ -4081,6 +4145,7 @@ internal sealed class DisplayControlService : IDisposable
 
     private static bool TryReadBrightnessFromPhysical(
         IntPtr handle,
+        BrightnessBackend preferredBackend,
         out byte percent,
         out BrightnessBackend backend,
         out uint minValue,
@@ -4091,7 +4156,21 @@ internal sealed class DisplayControlService : IDisposable
         minValue = 0;
         maxValue = 100;
 
-        bool capsSupportBrightness = GetMonitorCapabilities(handle, out var caps, out _) && (caps & McCapsBrightness) != 0;
+        // Avoid calling GetMonitorCapabilities here: on many monitors it reads the full DDC capabilities
+        // string over I2C (~1.8s), even though GetMonitorBrightness / VCP 0x10 work directly (~60ms).
+        if (preferredBackend == BrightnessBackend.DdcVcp)
+        {
+            if (GetVCPFeatureAndVCPFeatureReply(handle, VcpLuminance, out _, out var vcpCur, out var vcpMax) &&
+                vcpMax > 0)
+            {
+                percent = ToPercent(vcpCur, 0, vcpMax);
+                backend = BrightnessBackend.DdcVcp;
+                minValue = 0;
+                maxValue = vcpMax;
+                return true;
+            }
+        }
+
         if (GetMonitorBrightness(handle, out var min, out var current, out var max) && max > min)
         {
             percent = ToPercent(current, min, max);
@@ -4101,18 +4180,8 @@ internal sealed class DisplayControlService : IDisposable
             return true;
         }
 
-        if (capsSupportBrightness &&
-            GetVCPFeatureAndVCPFeatureReply(handle, VcpLuminance, out _, out var vcpCur, out var vcpMax) &&
-            vcpMax > 0)
-        {
-            percent = ToPercent(vcpCur, 0, vcpMax);
-            backend = BrightnessBackend.DdcVcp;
-            minValue = 0;
-            maxValue = vcpMax;
-            return true;
-        }
-
-        if (GetVCPFeatureAndVCPFeatureReply(handle, VcpLuminance, out _, out var fallbackCur, out var fallbackMax) &&
+        if (preferredBackend != BrightnessBackend.DdcVcp &&
+            GetVCPFeatureAndVCPFeatureReply(handle, VcpLuminance, out _, out var fallbackCur, out var fallbackMax) &&
             fallbackMax > 0)
         {
             percent = ToPercent(fallbackCur, 0, fallbackMax);

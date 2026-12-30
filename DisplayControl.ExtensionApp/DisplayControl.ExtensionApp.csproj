@@ -37,7 +37,7 @@
     <WidBarPluginName>Display Control</WidBarPluginName>
     <WidBarPluginDescription>See and adjust brightness and controls on every display.</WidBarPluginDescription>
     <WidBarPluginCategory>Utility</WidBarPluginCategory>
-    <WidBarPluginVersion>1.0.0</WidBarPluginVersion>
+    <WidBarPluginVersion>1.0.14</WidBarPluginVersion>
     <WidBarPluginPreviewWidth>260</WidBarPluginPreviewWidth>
     <WidBarPluginConfigurable>true</WidBarPluginConfigurable>
   </PropertyGroup>
