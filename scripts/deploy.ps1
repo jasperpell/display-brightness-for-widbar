@@ -148,8 +148,10 @@ if (-not $RestartOnly) {
     if ($LASTEXITCODE -ne 0) { throw "MakeAppx unpack failed with exit code $LASTEXITCODE." }
 
     $existing = Get-AppxPackage -Name 'MonitorBrightness.Widget' -ErrorAction SilentlyContinue
-    if ($existing -and ($existing.InstallLocation.TrimEnd('\') -ine $layout.TrimEnd('\'))) {
-        Write-Output "InstallLocation changed ($($existing.InstallLocation) -> $layout); removing old registration with -PreserveApplicationData..."
+    $existingLocation = if ($existing -and $existing.InstallLocation) { $existing.InstallLocation.TrimEnd('\') } else { '' }
+    if ($existing -and ($existingLocation -ine $layout.TrimEnd('\'))) {
+        $displayLocation = if ($existingLocation) { $existingLocation } else { '(missing)' }
+        Write-Output "InstallLocation changed ($displayLocation -> $layout); removing old registration with -PreserveApplicationData..."
         Remove-AppxPackage -Package $existing.PackageFullName -PreserveApplicationData -ErrorAction Stop
     }
 
