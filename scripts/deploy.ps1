@@ -147,7 +147,7 @@ if (-not $RestartOnly) {
     & $makeappx unpack /p $msix /d $layout /o
     if ($LASTEXITCODE -ne 0) { throw "MakeAppx unpack failed with exit code $LASTEXITCODE." }
 
-    $existing = Get-AppxPackage -Name 'DisplayControl.Widget' -ErrorAction SilentlyContinue
+    $existing = Get-AppxPackage -Name 'JasperPell.DisplayControlforWidBar' -ErrorAction SilentlyContinue
     $existingLocation = if ($existing -and $existing.InstallLocation) { $existing.InstallLocation.TrimEnd('\') } else { '' }
     if ($existing -and ($existingLocation -ine $layout.TrimEnd('\'))) {
         $displayLocation = if ($existingLocation) { $existingLocation } else { '(missing)' }

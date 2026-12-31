@@ -33,7 +33,7 @@
        obj\widbar\plugin.json at build time. The packaging project picks that
        file up, so id/name/version only live here. -->
   <PropertyGroup>
-    <WidBarPluginId>com.codex.displaycontrol</WidBarPluginId>
+    <WidBarPluginId>com.jasperpell.displaycontrol</WidBarPluginId>
     <WidBarPluginName>Display Control</WidBarPluginName>
     <WidBarPluginDescription>See and adjust brightness and controls on every display.</WidBarPluginDescription>
     <WidBarPluginCategory>Utility</WidBarPluginCategory>

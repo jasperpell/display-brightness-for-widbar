@@ -7,15 +7,14 @@
   xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
   IgnorableNamespaces="uap uap3 rescap">
 
-  <!-- Update Publisher to match your signing certificate / Store identity. -->
   <Identity
-    Name="DisplayControl.Widget"
-    Publisher="CN=Developer"
+    Name="JasperPell.DisplayControlforWidBar"
+    Publisher="CN=28253D37-2D6A-4158-A3F9-366D438F1185"
     Version="1.0.14.0" />
 
   <Properties>
-    <DisplayName>Display Control</DisplayName>
-    <PublisherDisplayName>Developer</PublisherDisplayName>
+    <DisplayName>Display Control for WidBar</DisplayName>
+    <PublisherDisplayName>Jasper Pell</PublisherDisplayName>
     <Logo>Images\StoreLogo.png</Logo>
   </Properties>
 
@@ -49,7 +48,7 @@
             DisplayName="Display Control"
             Description="See and adjust brightness and controls on every display.">
             <uap3:Properties>
-              <WidBarPluginId>com.codex.displaycontrol</WidBarPluginId>
+              <WidBarPluginId>com.jasperpell.displaycontrol</WidBarPluginId>
               <WidBarSdkVersion>2</WidBarSdkVersion>
             </uap3:Properties>
           </uap3:AppExtension>

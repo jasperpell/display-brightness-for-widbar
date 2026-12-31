@@ -94,7 +94,7 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
     private DateTimeOffset _lastUserChangeUtc = DateTimeOffset.MinValue;
     private int _changeGeneration;
 
-    public override string Id => "com.codex.displaycontrol";
+    public override string Id => "com.jasperpell.displaycontrol";
     public override string Name => "Display Control";
     public override int PreviewLogicalWidth => ComputePreviewWidth();
     public override int FlyoutWidth => 390;

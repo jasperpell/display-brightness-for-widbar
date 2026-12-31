@@ -13,7 +13,7 @@ Options:
 - `-RestartOnly` — stop and relaunch WidBar, then verify the widget process restarts.
 
 ### Why stop WidBar first?
-Never run `Remove-AppxPackage` or unpack over `DisplayControl (Package)\bin\x64\Release\AppX` while WidBar is running. WidBar hits `FileNotFoundException` / `Pipe disconnected` and can trip its 3-strike crash protection, disabling `com.codex.displaycontrol` until re-enabled. `scripts/deploy.ps1` stops WidBar cleanly first, updates/registers the layout, relaunches WidBar via `shell:AppsFolder`, and verifies `DisplayControl.ExtensionApp` is running from the expected `AppX` path.
+Never run `Remove-AppxPackage` or unpack over `DisplayControl (Package)\bin\x64\Release\AppX` while WidBar is running. WidBar hits `FileNotFoundException` / `Pipe disconnected` and can trip its 3-strike crash protection, disabling `com.jasperpell.displaycontrol` until re-enabled. `scripts/deploy.ps1` stops WidBar cleanly first, updates/registers the layout, relaunches WidBar via `shell:AppsFolder`, and verifies `DisplayControl.ExtensionApp` is running from the expected `AppX` path.
 
 ## Build & Toolchain Notes
 
@@ -31,4 +31,4 @@ Never run `Remove-AppxPackage` or unpack over `DisplayControl (Package)\bin\x64\
 ## Runtime Logs
 
 - WidBar host log: `%LOCALAPPDATA%\Packages\30113AndreaDelBello.WidBar-WidgetTaskbarsystem_2mj5svk4jk01m\LocalState\Logs\widbar.log`
-- Widget SDK log: `%LOCALAPPDATA%\Packages\DisplayControl.Widget_1b7q5sa4bwdpa\LocalState\Logs\`
+- Widget SDK log: `%LOCALAPPDATA%\Packages\JasperPell.DisplayControlforWidBar_*\LocalState\Logs\`
