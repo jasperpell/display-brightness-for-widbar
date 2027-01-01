@@ -3534,7 +3534,12 @@ internal sealed class DisplayControlService : IDisposable
     private static readonly Dictionary<string, string> s_displayNamesCache = new(StringComparer.OrdinalIgnoreCase);
     private static readonly Dictionary<string, bool> s_isWmiDisplayCache = new(StringComparer.OrdinalIgnoreCase);
 
-    private sealed record CachedDdcCapabilities(bool HasDdc, Dictionary<byte, IReadOnlyList<uint>> VcpFeatures);
+    private static readonly TimeSpan EmptyCapsRetryInterval = TimeSpan.FromSeconds(5);
+
+    private sealed record CachedDdcCapabilities(
+        bool HasDdc,
+        Dictionary<byte, IReadOnlyList<uint>> VcpFeatures,
+        DateTimeOffset LastProbeUtc);
     private sealed record CachedBrightnessRange(uint Min, uint Max, BrightnessBackend Backend);
 
     public IReadOnlyList<MonitorState> ReadAll(
@@ -4008,17 +4013,6 @@ internal sealed class DisplayControlService : IDisposable
         {
             foreach (var physical in physicalMonitors)
             {
-                var hasExisting = s_ddcCapsCache.TryGetValue(display.Id, out var cachedCaps);
-                if (forceProbeCapabilities || (probeCapabilities && (!hasExisting || cachedCaps is null)))
-                {
-                    var vcpMap = ReadDdcCapabilitiesMap(physical.Handle, out var hasCaps);
-                    if (vcpMap.Count > 0 || cachedCaps is null || cachedCaps.VcpFeatures.Count == 0)
-                    {
-                        cachedCaps = new CachedDdcCapabilities(hasCaps, vcpMap);
-                        s_ddcCapsCache[display.Id] = cachedCaps;
-                    }
-                }
-
                 var features = new List<DisplayFeatureState>();
                 byte brightnessPercent = 0;
                 var brightnessSupported = false;
@@ -4045,6 +4039,22 @@ internal sealed class DisplayControlService : IDisposable
                 else
                 {
                     s_ddcBrightnessCache.Remove(display.Id);
+                }
+
+                var hasExisting = s_ddcCapsCache.TryGetValue(display.Id, out var cachedCaps);
+                var needsEmptyRetry = cachedCaps is not null &&
+                    cachedCaps.VcpFeatures.Count == 0 &&
+                    (cachedCaps.HasDdc || brightnessSupported) &&
+                    DateTimeOffset.UtcNow - cachedCaps.LastProbeUtc >= EmptyCapsRetryInterval;
+                if (forceProbeCapabilities || (probeCapabilities && (!hasExisting || cachedCaps is null || needsEmptyRetry)))
+                {
+                    var vcpMap = ReadDdcCapabilitiesMap(physical.Handle, out var hasCaps);
+                    var effectiveHasDdc = hasCaps || brightnessSupported;
+                    if (vcpMap.Count > 0 || cachedCaps is null || cachedCaps.VcpFeatures.Count == 0)
+                    {
+                        cachedCaps = new CachedDdcCapabilities(effectiveHasDdc, vcpMap, DateTimeOffset.UtcNow);
+                        s_ddcCapsCache[display.Id] = cachedCaps;
+                    }
                 }
 
                 if (cachedCaps is not null)
@@ -4130,19 +4140,27 @@ internal sealed class DisplayControlService : IDisposable
         hasDdc = false;
         try
         {
-            if (GetCapabilitiesStringLength(handle, out var length) && length > 0 && length < 16384)
+            for (var attempt = 0; attempt < 2; attempt++)
             {
+                if (!GetCapabilitiesStringLength(handle, out var length) || length == 0 || length >= 16384)
+                    break;
+
                 var buffer = new StringBuilder((int)length + 32);
                 if (CapabilitiesRequestAndCapabilitiesReply(handle, buffer, (uint)buffer.Capacity))
                 {
                     var capsText = buffer.ToString();
                     var parsed = DdcCapabilitiesParser.ParseVcpFeatures(capsText);
-                    if (parsed.Count > 0 || !string.IsNullOrWhiteSpace(capsText))
+                    if (parsed.Count > 0)
                     {
                         hasDdc = true;
                         return parsed;
                     }
+                    if (!string.IsNullOrWhiteSpace(capsText))
+                        hasDdc = true;
                 }
+
+                if (attempt == 0)
+                    Thread.Sleep(150);
             }
         }
         catch (Exception ex)
